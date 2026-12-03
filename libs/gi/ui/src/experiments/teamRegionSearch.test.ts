@@ -1,3 +1,8 @@
+import type { ArtifactSetKey } from '@genshin-optimizer/gi/consts'
+import {
+  areArtifactSetDomainsPossible,
+  supportedArtifactSetDomains,
+} from '@genshin-optimizer/gi/solver'
 import { type RegionSearchOptions, searchTeamRegions } from './teamRegionSearch'
 
 async function run(options: RegionSearchOptions) {
@@ -148,5 +153,136 @@ describe('constructive region search', () => {
       progressEvery: 300,
     })
     expect(visited).toEqual(new Set(['x', 'y']))
+  })
+
+  it('splits set groups before individual items and resumes without omissions', async () => {
+    const visited: string[] = []
+    const options: RegionSearchOptions = {
+      variables: [
+        {
+          member: 'a',
+          slot: 0,
+          candidates: ['a1', 'a2', 'b1', 'b2'],
+          groups: ['A', 'A', 'B', 'B'],
+        },
+        { member: 'b', slot: 0, candidates: ['a1', 'b1'] },
+      ],
+      setsPossible: () => true,
+      propagateAllDifferent: true,
+      verify: (assignment) => {
+        visited.push(`${assignment['a'][0]}:${assignment['b'][0]}`)
+        return { objective: 1, constraints: [], feasible: false }
+      },
+      maxRegions: 1,
+      progressEvery: 1,
+    }
+    let events = await run(options)
+    expect(events.at(-1)?.state.frontier).toEqual([
+      [
+        [2, 4],
+        [0, 2],
+      ],
+      [
+        [0, 2],
+        [0, 2],
+      ],
+    ])
+    expect(events.at(-1)?.state.counts.groupSplits).toBe(1)
+    while (events.at(-1)?.reason === 'budget')
+      events = await run({ ...options, resume: events.at(-1)!.state })
+    expect(visited.sort()).toEqual([
+      'a1:b1',
+      'a2:a1',
+      'a2:b1',
+      'b1:a1',
+      'b2:a1',
+      'b2:b1',
+    ])
+  })
+
+  it('discards only choices rejected by sound propagation', async () => {
+    const visited: string[] = []
+    const events = await run({
+      variables: [{ member: 'a', slot: 0, candidates: ['bad', 'good'] }],
+      setsPossible: () => true,
+      propagateSets: (domains) => [domains[0].filter((id) => id !== 'bad')],
+      propagateAllDifferent: true,
+      verify: (assignment) => {
+        visited.push(assignment['a'][0])
+        return { objective: 1, constraints: [], feasible: true }
+      },
+      maxRegions: 10,
+      progressEvery: 10,
+    })
+    expect(visited).toEqual(['good'])
+    expect(events.at(-1)?.state.counts.setPrunedItems).toBe(1)
+    expect(events.at(-1)?.reason).toBe('exhausted')
+  })
+
+  it('covers the independent brute-force set and shared-item solutions', async () => {
+    const setOf = (id: string): ArtifactSetKey =>
+      id.startsWith('a') ? 'Adventurer' : 'Berserker'
+    const variables = ['a', 'b'].flatMap((member) =>
+      Array.from({ length: 5 }, (_, slot) => ({
+        member,
+        slot,
+        candidates: [`a${slot}`, `b${slot}`],
+        groups: ['Adventurer', 'Berserker'],
+      }))
+    )
+    const exclusions = { Adventurer: [2] as (2 | 4)[] }
+    const sets = (domains: readonly (readonly string[])[], offset: number) =>
+      domains.slice(offset, offset + 5).map((ids) => new Set(ids.map(setOf)))
+    const visited: string[] = []
+    const events = await run({
+      variables,
+      setsPossible: (domains) =>
+        [0, 5].every((offset) =>
+          areArtifactSetDomainsPossible(sets(domains, offset), exclusions)
+        ),
+      propagateAllDifferent: true,
+      propagateSets: (domains) => {
+        const result = [...domains]
+        for (const offset of [0, 5]) {
+          const supported = supportedArtifactSetDomains(
+            sets(domains, offset),
+            exclusions
+          )
+          if (!supported) return undefined
+          for (let slot = 0; slot < 5; slot++)
+            result[offset + slot] = domains[offset + slot].filter((id) =>
+              supported[slot].has(setOf(id))
+            )
+        }
+        return result
+      },
+      verify: ({ a, b }) => {
+        visited.push(`${a.join(',')}|${b.join(',')}`)
+        return { objective: 1, constraints: [], feasible: true }
+      },
+      maxRegions: 10000,
+      progressEvery: 10000,
+    })
+    const expected = Array.from({ length: 32 }, (_, mask) => mask)
+      .filter((mask) => {
+        const count = Array.from(
+          { length: 5 },
+          (_, i) => (mask >> i) & 1
+        ).reduce((a, b) => a + b, 0)
+        return [0, 1, 4, 5].includes(count)
+      })
+      .map((mask) => {
+        const a = Array.from(
+          { length: 5 },
+          (_, i) => `${mask & (1 << i) ? 'a' : 'b'}${i}`
+        )
+        const b = Array.from(
+          { length: 5 },
+          (_, i) => `${mask & (1 << i) ? 'b' : 'a'}${i}`
+        )
+        return `${a.join(',')}|${b.join(',')}`
+      })
+    expect(visited.sort()).toEqual(expected.sort())
+    expect(events.at(-1)?.reason).toBe('exhausted')
   })
 })

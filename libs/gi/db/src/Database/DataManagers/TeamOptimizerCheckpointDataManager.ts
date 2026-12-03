@@ -118,6 +118,9 @@ const regionStateSchema = z
         verified: count,
         infeasible: count,
         maxFixed: count,
+        matchingPrunedItems: count.optional(),
+        setPrunedItems: count.optional(),
+        groupSplits: count.optional(),
       })
       .strict(),
     best: z
@@ -140,9 +143,9 @@ const regionStateSchema = z
   .strict()
 
 const regionFields = {
-  version: z.literal(2),
+  version: z.union([z.literal(2), z.literal(3)]),
   teamId: nonempty,
-  algorithm: z.literal('constructive-regions-v1'),
+  algorithm: z.enum(['constructive-regions-v1', 'constructive-regions-v2']),
   config: z
     .object({
       objective: targetSchema,
@@ -175,7 +178,12 @@ const regionCheckpointSchema = z
       })
       .strict(),
   ])
-  .refine(({ config, state, status }) => {
+  .refine(({ config, state, status, version, algorithm }) => {
+    if (
+      (version === 2 && algorithm !== 'constructive-regions-v1') ||
+      (version === 3 && algorithm !== 'constructive-regions-v2')
+    )
+      return false
     if (status === 'exhausted' && state.frontier.length) return false
     if (!state.best) return true
     const assignments = Object.values(state.best.assignment)

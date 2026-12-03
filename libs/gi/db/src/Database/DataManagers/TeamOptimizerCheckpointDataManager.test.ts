@@ -89,6 +89,40 @@ describe('TeamOptimizerCheckpointDataManager', () => {
     ).toBe(false)
   })
 
+  it('distinguishes legacy and propagated constructive checkpoints', () => {
+    const db = new ArtCharDatabase(1, createTestSandboxStorage())
+    const region: TeamRegionCheckpoint = {
+      version: 3,
+      algorithm: 'constructive-regions-v2',
+      teamId: 'team_1',
+      config: { objective: checkpoint().config.objective, constraints: [] },
+      state: {
+        domains: 'domain-identity',
+        frontier: [[[0, 3]]],
+        counts: {
+          regions: 0,
+          incompatible: 0,
+          setRejected: 0,
+          verified: 0,
+          infeasible: 0,
+          maxFixed: 0,
+        },
+      },
+      elapsedMs: 1,
+      timestamp: 123,
+      status: 'budget',
+    }
+    const id = db.teamOptimizerCheckpoints.new(region)
+    expect(id).toBeDefined()
+    expect(db.teamOptimizerCheckpoints.get(id!)).toMatchObject(region)
+    expect(
+      db.teamOptimizerCheckpoints.new({
+        ...region,
+        algorithm: 'constructive-regions-v1',
+      })
+    ).toBeUndefined()
+  })
+
   it('creates distinct runs, updates, reconstructs, saves, and round-trips GOOD', () => {
     const storage = createTestSandboxStorage()
     const db = new ArtCharDatabase(1, storage)

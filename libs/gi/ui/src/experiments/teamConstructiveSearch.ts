@@ -4,6 +4,7 @@ import { ArtCharDatabase } from '@genshin-optimizer/gi/db'
 import {
   areArtifactSetDomainsPossible,
   exclusionToAllowed,
+  supportedArtifactSetDomains,
 } from '@genshin-optimizer/gi/solver'
 import { createTeamCandidateEvaluator } from './teamCandidate'
 import {
@@ -26,8 +27,9 @@ export async function* runConstructiveTeamSearch(
   options: Pick<
     RegionSearchOptions,
     'maxRegions' | 'progressEvery' | 'signal' | 'resume'
-  >
+  > & { algorithm?: 'constructive-regions-v1' | 'constructive-regions-v2' }
 ) {
+  const algorithm = options.algorithm ?? 'constructive-regions-v2'
   const good = database.exportGOOD()
   delete good.teamOptimizerCheckpoints
   const snapshot = new ArtCharDatabase(database.dbIndex, new SandboxStorage({}))
@@ -185,26 +187,67 @@ export async function* runConstructiveTeamSearch(
         )
   }
 
+  if (algorithm === 'constructive-regions-v2') {
+    for (const variable of variables) {
+      const groups = new Map<string, string[]>()
+      for (const id of variable.candidates) {
+        const key = setById.get(id)
+        if (!key) throw new Error(`Unknown artifact ${id}`)
+        const group = groups.get(key) ?? []
+        group.push(id)
+        groups.set(key, group)
+      }
+      variable.candidates = [...groups.values()].flat()
+      variable.groups = [...groups].flatMap(([key, ids]) => ids.map(() => key))
+    }
+  }
+
+  const setFor = (id: string) => {
+    const key = setById.get(id)
+    if (!key) throw new Error(`Unknown artifact ${id}`)
+    return key
+  }
   function setsPossible(domains: readonly (readonly string[])[]): boolean {
     return evaluator.members.every(({ teamCharId }, memberIndex) => {
       const sets = allArtifactSlotKeys.map((_, slot) => {
         const domain = domains[memberIndex * allArtifactSlotKeys.length + slot]
-        return new Set(
-          domain.map((id) => {
-            const key = setById.get(id)
-            if (!key) throw new Error(`Unknown artifact ${id}`)
-            return key
-          })
-        )
+        return new Set(domain.map(setFor))
       })
       const exclusion = evaluator.setExclusions[teamCharId]
       return areArtifactSetDomainsPossible(sets, exclusion)
     })
   }
+  const setCaches = evaluator.members.map(
+    () => new Map<string, ReturnType<typeof supportedArtifactSetDomains>>()
+  )
+  function propagateSets(domains: readonly (readonly string[])[]) {
+    const result = [...domains]
+    for (const [memberIndex, { teamCharId }] of evaluator.members.entries()) {
+      const exclusion = evaluator.setExclusions[teamCharId]
+      if (!exclusion || !Object.keys(exclusion).length) continue
+      const offset = memberIndex * allArtifactSlotKeys.length
+      const sets = allArtifactSlotKeys.map(
+        (_, slot) => new Set(domains[offset + slot].map(setFor))
+      )
+      const key = JSON.stringify(sets.map((domain) => [...domain].sort()))
+      const cache = setCaches[memberIndex]
+      if (!cache.has(key)) {
+        if (cache.size >= 2048) cache.clear()
+        cache.set(key, supportedArtifactSetDomains(sets, exclusion))
+      }
+      const supported = cache.get(key)
+      if (!supported) return undefined
+      for (let slot = 0; slot < allArtifactSlotKeys.length; slot++)
+        result[offset + slot] = domains[offset + slot].filter((id) =>
+          supported[slot].has(setFor(id))
+        )
+    }
+    return result
+  }
   if (!globalThis.crypto?.subtle)
     throw new Error('Web Crypto is required to identify the search input')
   const identity = JSON.stringify({
-    algorithm: 'constructive-regions-v1',
+    algorithm,
     graph,
     constraints,
     exclusions: evaluator.setExclusions,
@@ -227,6 +270,9 @@ export async function* runConstructiveTeamSearch(
     variables,
     context,
     setsPossible,
+    ...(algorithm === 'constructive-regions-v2'
+      ? { propagateAllDifferent: true, propagateSets }
+      : {}),
     verify: evaluator.evaluate,
   })
 }

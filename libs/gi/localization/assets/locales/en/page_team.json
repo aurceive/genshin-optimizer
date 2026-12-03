@@ -116,6 +116,7 @@
     "budget": "Maximum regions per run",
     "start": "Start from inventory",
     "resume": "Resume saved frontier",
+    "savedRun": "Saved search",
     "invalidSettings": "Choose an objective, a valid constraint minimum, and a positive region budget.",
     "regions": "Regions visited",
     "noSolution": "No feasible solution found yet.",

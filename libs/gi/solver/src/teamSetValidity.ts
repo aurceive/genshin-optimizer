@@ -55,3 +55,30 @@ export function areArtifactSetDomainsPossible(
     )
   return true
 }
+
+/** Remove set choices whose partial assignment cannot satisfy the exclusions. */
+export function supportedArtifactSetDomains(
+  domains: readonly ReadonlySet<ArtifactSetKey>[],
+  exclusion?: ArtSetExclusion
+): Set<ArtifactSetKey>[] | undefined {
+  let current = domains.map((domain) => new Set(domain))
+  while (true) {
+    if (!areArtifactSetDomainsPossible(current, exclusion)) return undefined
+    let changed = false
+    const next = current.map((domain, slot) => {
+      if (domain.size === 1) return domain
+      return new Set(
+        [...domain].filter((set) => {
+          const forced = current.map((other, i) =>
+            i === slot ? new Set([set]) : other
+          )
+          const possible = areArtifactSetDomainsPossible(forced, exclusion)
+          if (!possible) changed = true
+          return possible
+        })
+      )
+    })
+    if (!changed) return next
+    current = next
+  }
+}

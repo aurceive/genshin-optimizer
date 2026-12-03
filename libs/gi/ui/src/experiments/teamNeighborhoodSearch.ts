@@ -1,10 +1,6 @@
-export type SearchAssignment = Record<string, string[]>
+import type { SearchAssignment, SearchEvaluation } from './teamSearchTypes'
 
-export type SearchEvaluation = {
-  objective: number
-  constraints: number[]
-  feasible: boolean
-}
+export type { SearchAssignment, SearchEvaluation } from './teamSearchTypes'
 
 export type SearchCounts = {
   generated: number

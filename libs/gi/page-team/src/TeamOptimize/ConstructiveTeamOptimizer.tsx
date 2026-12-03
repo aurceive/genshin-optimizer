@@ -48,6 +48,7 @@ export default function ConstructiveTeamOptimizer({
   const [minimum, setMinimum] = useState('')
   const [budget, setBudget] = useState('2000')
   const [event, setEvent] = useState<RegionSearchEvent & { runId: string }>()
+  const [selectedRunId, setSelectedRunId] = useState('')
   const [error, setError] = useState('')
   const [running, setRunning] = useState(false)
   const abort = useRef<AbortController>()
@@ -59,12 +60,14 @@ export default function ConstructiveTeamOptimizer({
       abort.current?.abort()
     }
   }, [])
-  const saved = database.teamOptimizerCheckpoints.entries
+  const savedRuns = database.teamOptimizerCheckpoints.entries
     .filter(
       (entry): entry is [string, TeamRegionCheckpoint] =>
-        entry[1].teamId === teamId && entry[1].version === 2
+        entry[1].teamId === teamId &&
+        (entry[1].version === 2 || entry[1].version === 3)
     )
-    .sort((a, b) => b[1].timestamp - a[1].timestamp)[0]
+    .sort((a, b) => b[1].timestamp - a[1].timestamp)
+  const saved = savedRuns.find(([id]) => id === selectedRunId) ?? savedRuns[0]
   const state = event?.state ?? (running ? undefined : saved?.[1].state)
   const status = running ? 'running' : (event?.reason ?? saved?.[1].status)
 
@@ -110,7 +113,10 @@ export default function ConstructiveTeamOptimizer({
           resumeId: savedRun?.[0],
         }
       )) {
-        if (mounted.current) setEvent(update)
+        if (mounted.current) {
+          setSelectedRunId(update.runId)
+          setEvent(update)
+        }
       }
     } catch (failure) {
       if (mounted.current)
@@ -171,6 +177,25 @@ export default function ConstructiveTeamOptimizer({
         disabled={running}
         type="number"
       />
+      {savedRuns.length > 1 && (
+        <TextField
+          select
+          label={t('constructiveTeamOptimizer.savedRun')}
+          value={saved?.[0] ?? ''}
+          disabled={running}
+          onChange={(e) => {
+            setSelectedRunId(e.target.value)
+            setEvent(undefined)
+          }}
+        >
+          {savedRuns.map(([id, checkpoint]) => (
+            <MenuItem key={id} value={id}>
+              {new Date(checkpoint.timestamp).toLocaleString()} -{' '}
+              {checkpoint.algorithm} ({id})
+            </MenuItem>
+          ))}
+        </TextField>
+      )}
       <Box display="flex" gap={1}>
         <Button disabled={running} onClick={() => void run(false)}>
           {t('constructiveTeamOptimizer.start')}

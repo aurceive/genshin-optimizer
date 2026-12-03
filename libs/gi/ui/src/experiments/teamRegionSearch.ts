@@ -1,12 +1,12 @@
-import type {
-  SearchAssignment,
-  SearchEvaluation,
-} from './teamNeighborhoodSearch'
+import { matchingSupportedDomains } from './teamConstraintPropagation'
+import type { SearchAssignment, SearchEvaluation } from './teamSearchTypes'
 
 export type RegionVariable = {
   member: string
   slot: number
   candidates: readonly string[]
+  /** Contiguous groups, if set choices should be split before item choices. */
+  groups?: readonly string[]
   priority?: number
 }
 
@@ -20,6 +20,9 @@ export type RegionSearchCounts = {
   verified: number
   infeasible: number
   maxFixed: number
+  matchingPrunedItems?: number
+  setPrunedItems?: number
+  groupSplits?: number
 }
 
 export type RegionSearchState = {
@@ -41,6 +44,11 @@ export type RegionSearchOptions = {
   context?: string
   /** Must reject only regions for which no valid completion exists. */
   setsPossible: (domains: readonly (readonly string[])[]) => boolean
+  /** Optional conservative propagation; each returned domain is a subset. */
+  propagateSets?: (
+    domains: readonly (readonly string[])[]
+  ) => readonly (readonly string[])[] | undefined
+  propagateAllDifferent?: boolean
   verify: (assignment: SearchAssignment) => SearchEvaluation
   maxRegions: number
   progressEvery: number
@@ -92,8 +100,8 @@ function hasMatching(domains: readonly (readonly string[])[]): boolean {
 }
 
 /**
- * Splits disjoint regions into a single choice and the remaining choices.
- * The supplied ordering changes traversal only; it never prunes a region.
+ * Splits disjoint regions by group or item. Ordering changes traversal only;
+ * supplied propagation must discard only choices without valid completions.
  */
 export async function* searchTeamRegions(
   options: RegionSearchOptions
@@ -111,7 +119,15 @@ export async function* searchTeamRegions(
     slots.add(key)
     if (new Set(variable.candidates).size !== variable.candidates.length)
       throw new Error(`Duplicate candidate in ${key}`)
+    if (
+      variable.groups &&
+      variable.groups.length !== variable.candidates.length
+    )
+      throw new Error(`Invalid candidate groups in ${key}`)
   }
+  const indices = variables.map(
+    ({ candidates }) => new Map(candidates.map((id, i) => [id, i]))
+  )
   const domains = JSON.stringify({ variables, context: options.context })
   const state: RegionSearchState = options.resume
     ? copyState(options.resume)
@@ -125,6 +141,9 @@ export async function* searchTeamRegions(
           verified: 0,
           infeasible: 0,
           maxFixed: 0,
+          ...(options.propagateAllDifferent || options.propagateSets
+            ? { matchingPrunedItems: 0, setPrunedItems: 0, groupSplits: 0 }
+            : {}),
         },
       }
   if (state.domains !== domains) throw new Error('Search domains changed')
@@ -173,15 +192,77 @@ export async function* searchTeamRegions(
       fixed.add(id)
     })
     state.counts.maxFixed = Math.max(state.counts.maxFixed, fixed.size)
-    const available = region.map(([start, end], i) =>
-      variables[i].candidates
-        .slice(start, end)
-        .filter((id) => end - start === 1 || !fixed.has(id))
+    let available: readonly (readonly string[])[] = region.map(
+      ([start, end], i) =>
+        variables[i].candidates
+          .slice(start, end)
+          .filter((id) => end - start === 1 || !fixed.has(id))
     )
-    if (duplicate || !hasMatching(available)) state.counts.incompatible++
-    else if (!options.setsPossible(available)) state.counts.setRejected++
+    let rejected: 'incompatible' | 'setRejected' | undefined = duplicate
+      ? 'incompatible'
+      : undefined
+    while (!rejected) {
+      const previousSizes = available.map((domain) => domain.length)
+      if (options.propagateAllDifferent) {
+        const supported = matchingSupportedDomains(available)
+        if (!supported) {
+          rejected = 'incompatible'
+          break
+        }
+        state.counts.matchingPrunedItems =
+          (state.counts.matchingPrunedItems ?? 0) +
+          available.reduce(
+            (total, domain, i) => total + domain.length - supported[i].length,
+            0
+          )
+        available = supported
+      } else if (!hasMatching(available)) {
+        rejected = 'incompatible'
+        break
+      }
+      if (!options.setsPossible(available)) {
+        rejected = 'setRejected'
+        break
+      }
+      if (options.propagateSets) {
+        const supported = options.propagateSets(available)
+        if (!supported) {
+          rejected = 'setRejected'
+          break
+        }
+        if (supported.length !== available.length)
+          throw new Error(
+            'Set propagation returned the wrong number of domains'
+          )
+        for (let i = 0; i < supported.length; i++) {
+          const before = new Set(available[i])
+          if (
+            new Set(supported[i]).size !== supported[i].length ||
+            supported[i].some((id) => !before.has(id))
+          )
+            throw new Error('Set propagation returned an invalid domain')
+        }
+        if (supported.some((domain) => !domain.length)) {
+          rejected = 'setRejected'
+          break
+        }
+        state.counts.setPrunedItems =
+          (state.counts.setPrunedItems ?? 0) +
+          available.reduce(
+            (total, domain, i) => total + domain.length - supported[i].length,
+            0
+          )
+        available = supported.map((domain, i) => {
+          const keep = new Set(domain)
+          return available[i].filter((id) => keep.has(id))
+        })
+      }
+      if (available.every((domain, i) => domain.length === previousSizes[i]))
+        break
+    }
+    if (rejected) state.counts[rejected]++
     else {
-      const choices = region
+      let choices = region
         .map(([start, end], i) => ({ i, size: end - start }))
         .filter(({ size }) => size > 1)
         .sort(
@@ -190,14 +271,35 @@ export async function* searchTeamRegions(
             available[a.i].length - available[b.i].length ||
             a.i - b.i
         )
+      const grouped = choices.filter(({ i }) => {
+        const groups = variables[i].groups
+        if (!groups) return false
+        return (
+          new Set(available[i].map((id) => groups[indices[i].get(id)!])).size >
+          1
+        )
+      })
+      if (grouped.length) choices = grouped
       if (choices.length) {
         const i = choices[0].i
         const [start, end] = region[i]
+        const choice =
+          options.propagateAllDifferent || options.propagateSets
+            ? indices[i].get(available[i][0])!
+            : start
+        let boundary = choice + 1
+        if (grouped.length) {
+          state.counts.groupSplits = (state.counts.groupSplits ?? 0) + 1
+          const groups = variables[i].groups!
+          while (boundary < end && groups[boundary] === groups[choice])
+            boundary++
+        }
         const remaining = region.map((range) => [...range] as Range)
-        remaining[i] = [start + 1, end]
+        remaining[i] = [boundary, end]
         const first = region.map((range) => [...range] as Range)
-        first[i] = [start, start + 1]
-        state.frontier.push(remaining, first)
+        first[i] = [choice, boundary]
+        if (boundary < end) state.frontier.push(remaining)
+        state.frontier.push(first)
       } else {
         const assignment: SearchAssignment = {}
         variables.forEach(({ member, slot }, i) => {

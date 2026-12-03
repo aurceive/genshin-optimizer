@@ -3,6 +3,7 @@ import type { ArtSetExclusion } from '@genshin-optimizer/gi/db'
 import {
   areArtifactSetDomainsPossible,
   isArtifactSetCombinationAllowed,
+  supportedArtifactSetDomains,
 } from './teamSetValidity.js'
 
 const set = (...keys: ArtifactSetKey[]) => keys
@@ -47,6 +48,7 @@ describe('isArtifactSetCombinationAllowed', () => {
             digits = Math.floor(digits / choices.length)
             return domain
           })
+
           let completions: ArtifactSetKey[][] = [[]]
           for (const domain of domains)
             completions = completions.flatMap((prefix) =>
@@ -183,5 +185,64 @@ describe('isArtifactSetCombinationAllowed', () => {
         Scholar: [4],
       } satisfies ArtSetExclusion)
     ).toBe(true)
+  })
+})
+
+describe('supportedArtifactSetDomains', () => {
+  test('removes choices that cannot complete an allowed set', () => {
+    const domains = [
+      set('Adventurer'),
+      set('Adventurer'),
+      set('Adventurer'),
+      set('Adventurer', 'Berserker'),
+      set('Adventurer', 'Berserker'),
+    ].map((domain) => new Set(domain))
+    const result = supportedArtifactSetDomains(domains, { Adventurer: [4] })
+    expect(result?.[3]).toEqual(new Set(['Berserker']))
+    expect(result?.[4]).toEqual(new Set(['Berserker']))
+  })
+
+  test('never removes a choice used in an allowed completion', () => {
+    const choices: ArtifactSetKey[][] = [
+      ['Adventurer'],
+      ['Berserker'],
+      ['Instructor'],
+      ['Adventurer', 'Berserker'],
+      ['Berserker', 'Instructor'],
+    ]
+    const exclusions: ArtSetExclusion[] = [
+      {},
+      { Adventurer: [2] },
+      { Adventurer: [2, 4], rainbow: [2, 4] },
+      { Berserker: [4], rainbow: [2] },
+    ]
+    for (const exclusion of exclusions)
+      for (let code = 0; code < choices.length ** 5; code++) {
+        let digits = code
+        const domains = Array.from({ length: 5 }, () => {
+          const domain = choices[digits % choices.length]
+          digits = Math.floor(digits / choices.length)
+          return domain
+        })
+        let completions: ArtifactSetKey[][] = [[]]
+        for (const domain of domains)
+          completions = completions.flatMap((prefix) =>
+            domain.map((value) => [...prefix, value])
+          )
+        const valid = completions.filter((completion) =>
+          isArtifactSetCombinationAllowed(completion, exclusion)
+        )
+        const result = supportedArtifactSetDomains(
+          domains.map((domain) => new Set(domain)),
+          exclusion
+        )
+        if (valid.length) {
+          expect(result).toBeDefined()
+          for (const completion of valid)
+            completion.forEach((value, i) =>
+              expect(result![i].has(value)).toBe(true)
+            )
+        }
+      }
   })
 })

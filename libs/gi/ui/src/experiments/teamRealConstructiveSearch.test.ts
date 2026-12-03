@@ -5,6 +5,7 @@ import { allArtifactSlotKeys } from '@genshin-optimizer/gi/consts'
 import { ArtCharDatabase } from '@genshin-optimizer/gi/db'
 import { createTeamCandidateEvaluator } from './teamCandidate'
 import { runPersistedConstructiveTeamSearch } from './teamConstructivePersisted'
+import { runConstructiveTeamSearch } from './teamConstructiveSearch'
 import type { RegionSearchEvent } from './teamRegionSearch'
 
 describe.skipIf(!process.env['GO_TEAM_BASELINE_EXPORT'])(
@@ -48,6 +49,59 @@ describe.skipIf(!process.env['GO_TEAM_BASELINE_EXPORT'])(
         objective,
         constraints
       )
+      let legacy: RegionSearchEvent | undefined
+      for await (const event of runConstructiveTeamSearch(
+        db,
+        'team_77',
+        objective,
+        constraints,
+        {
+          algorithm: 'constructive-regions-v1',
+          maxRegions: 2,
+          progressEvery: 2,
+        }
+      ))
+        legacy = event
+      if (!legacy) throw new Error('Legacy search did not save its frontier')
+      const legacyId = db.teamOptimizerCheckpoints.new({
+        version: 2,
+        algorithm: 'constructive-regions-v1',
+        teamId: 'team_77',
+        config: { objective, constraints },
+        state: legacy.state,
+        status: 'budget',
+        elapsedMs: 0,
+        timestamp: Date.now(),
+      })
+      if (!legacyId) throw new Error('Could not save legacy search')
+      let expectedLegacy: RegionSearchEvent | undefined
+      for await (const event of runConstructiveTeamSearch(
+        db,
+        'team_77',
+        objective,
+        constraints,
+        {
+          algorithm: 'constructive-regions-v1',
+          resume: legacy.state,
+          maxRegions: 1,
+          progressEvery: 1,
+        }
+      ))
+        expectedLegacy = event
+      let resumedLegacy: RegionSearchEvent | undefined
+      for await (const event of runPersistedConstructiveTeamSearch(
+        db,
+        'team_77',
+        objective,
+        constraints,
+        { resumeId: legacyId, maxRegions: 1, progressEvery: 1 }
+      ))
+        resumedLegacy = event
+      expect(resumedLegacy?.state).toEqual(expectedLegacy?.state)
+      expect(db.teamOptimizerCheckpoints.get(legacyId)).toMatchObject({
+        version: 2,
+        algorithm: 'constructive-regions-v1',
+      })
       let firstRun: (RegionSearchEvent & { runId: string }) | undefined
       for await (const event of runPersistedConstructiveTeamSearch(
         db,
@@ -60,6 +114,10 @@ describe.skipIf(!process.env['GO_TEAM_BASELINE_EXPORT'])(
       expect(firstRun?.state.best).toBeUndefined()
       expect(firstRun?.reason).toBe('budget')
       if (!firstRun) throw new Error('Search did not save its frontier')
+      expect(db.teamOptimizerCheckpoints.get(firstRun.runId)).toMatchObject({
+        version: 3,
+        algorithm: 'constructive-regions-v2',
+      })
       const restored = new ArtCharDatabase(
         1,
         new SandboxStorage(Object.fromEntries(db.storage.entries))
@@ -120,6 +178,14 @@ describe.skipIf(!process.env['GO_TEAM_BASELINE_EXPORT'])(
           progressEvery: 100,
         }
       )) {
+        if (process.env['GO_TEAM_TRACE_PROGRESS'] && event.kind === 'progress')
+          console.log(
+            'constructive progress:',
+            JSON.stringify({
+              elapsedMs: performance.now() - started,
+              counts: event.state.counts,
+            })
+          )
         if (event.kind === 'incumbent') {
           firstMs ??= performance.now() - started
           const best = event.state.best!
