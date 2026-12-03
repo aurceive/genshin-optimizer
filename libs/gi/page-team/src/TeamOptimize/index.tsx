@@ -5,16 +5,17 @@ import type {
 } from '@genshin-optimizer/gi/consts'
 import { allArtifactSlotKeys } from '@genshin-optimizer/gi/consts'
 import type { ICachedArtifact, LoadoutDatum } from '@genshin-optimizer/gi/db'
-import { useDBMeta, useDatabase, useTeam } from '@genshin-optimizer/gi/db-ui'
-import type { TeamData, dataContextObj } from '@genshin-optimizer/gi/ui'
+import { useDatabase, useDBMeta, useTeam } from '@genshin-optimizer/gi/db-ui'
+import type { dataContextObj, TeamData } from '@genshin-optimizer/gi/ui'
 import {
   DataContext,
-  StatDisplayComponent,
   getTeamDataCalc,
+  StatDisplayComponent,
 } from '@genshin-optimizer/gi/ui'
 import { Box, Button, Grid } from '@mui/material'
 import { useCallback, useMemo, useState } from 'react'
 import { OptCharacterCard } from '../CharacterDisplay/Tabs/TabOptimize/Components/OptCharacterCard'
+import ExperimentalTeamOptimizer from './ExperimentalTeamOptimizer'
 
 export default function TeamOptimize({ teamId }: { teamId: string }) {
   const database = useDatabase()
@@ -67,6 +68,7 @@ export default function TeamOptimize({ teamId }: { teamId: string }) {
 
   return (
     <>
+      <ExperimentalTeamOptimizer key={teamId} teamId={teamId} />
       <Box sx={{ display: 'flex', flexDirection: 'column', p: 1 }}>
         <OptTeamCard teamId={teamId} teamData={teamData} />
       </Box>

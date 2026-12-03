@@ -34,8 +34,14 @@ export type TeamDependencyGraph = {
   nodes: GraphNode[]
   roots: number[]
   dynamicKeys: string[]
-  /** Reads missing from the calculator context; evaluation throws if reached. */
+  /** Missing numeric reads used as direct comparison operands; WR reads NaN. */
+  nanComparisonReads?: readonly string[][]
+  /** Other missing numeric reads; evaluation throws if reached. */
   unresolvedReads: readonly string[][]
+}
+
+export type ExtractedTeamDependencyGraph = TeamDependencyGraph & {
+  nanComparisonReads: readonly string[][]
 }
 
 export type TeamGraphTarget = { teamCharId: string; customTarget: string }
@@ -116,7 +122,7 @@ export function extractDependencyGraph(
   roots: Root[],
   allowedDynamicKeys: ReadonlySet<string>,
   options: GraphExtractionOptions = {}
-): TeamDependencyGraph {
+): ExtractedTeamDependencyGraph {
   const maxNodes = options.maxNodes ?? 100000
   const origin: Context = { layers: [], children: new Map() }
   function child(parent: Context, layer: Data): Context {
@@ -233,9 +239,25 @@ export function extractDependencyGraph(
     const context = [...layers].reverse().reduce(child, origin)
     return visit(node, context, 0)
   })
-  const unresolvedReads = nodes
-    .filter((node) => node.operation === 'missing')
-    .map((node) => [...node.path!])
+  const nanComparisons = new Set<number>()
+  const unsupportedMissing = new Set<number>()
+  for (const id of rootIds)
+    if (nodes[id].operation === 'missing') unsupportedMissing.add(id)
+  nodes.forEach((node) => {
+    node.operands.forEach((id, i) => {
+      if (nodes[id].operation !== 'missing') return
+      if (node.operation === 'match' && i < 2) nanComparisons.add(id)
+      else unsupportedMissing.add(id)
+    })
+    for (const id of Object.values(node.table ?? {}))
+      if (nodes[id].operation === 'missing') unsupportedMissing.add(id)
+  })
+  const nanComparisonReads = [...nanComparisons].map((id) => [
+    ...nodes[id].path!,
+  ])
+  const unresolvedReads = [...unsupportedMissing].map((id) => [
+    ...nodes[id].path!,
+  ])
   if (unresolvedReads.length && !options.allowUnresolvedReads)
     throw new Error(
       `Unresolved numeric reads in graph: ${unresolvedReads.length}; first: ${unresolvedReads[0].join('.')}`
@@ -244,6 +266,7 @@ export function extractDependencyGraph(
     nodes,
     roots: rootIds,
     dynamicKeys: [...dynamicKeys].sort(),
+    nanComparisonReads,
     unresolvedReads,
   }
 }
@@ -251,7 +274,10 @@ export function extractDependencyGraph(
 /** Evaluate lazily, so inactive branches cannot hide missing active inputs. */
 export function evaluateDependencyGraph(
   graph: TeamDependencyGraph,
-  values: Readonly<Record<string, number>>
+  values: Readonly<Record<string, number>>,
+  options: {
+    onNaNComparisonRead?: (path: readonly string[], nodeId: number) => void
+  } = {}
 ): number[] {
   const cache = new Map<number, Value>()
   function evaluate(id: number): Value {
@@ -297,9 +323,20 @@ export function evaluateDependencyGraph(
         value = evaluate(selected)
         break
       }
-      case 'match':
-        value = evaluate(evaluate(op[0]) === evaluate(op[1]) ? op[2] : op[3])
+      case 'match': {
+        // UIData._read returns NaN for an absent non-accumulating numeric read.
+        // Both comparison operands are evaluated before WR chooses a branch.
+        const comparisonOperand = (id: number) => {
+          const operand = graph.nodes[id]
+          if (operand?.operation !== 'missing') return evaluate(id)
+          options.onNaNComparisonRead?.(operand.path!, id)
+          return Number.NaN
+        }
+        const left = comparisonOperand(op[0])
+        const right = comparisonOperand(op[1])
+        value = evaluate(left === right ? op[2] : op[3])
         break
+      }
       case 'threshold':
         value = evaluate(num(op[0]) >= num(op[1]) ? op[2] : op[3])
         break
@@ -359,6 +396,8 @@ function smallest(values: Value[]): string | undefined {
  * Dynamic keys include reads in inactive branches; unresolvedReads identifies
  * missing numeric reads in any branch. Extraction rejects them by default; if
  * explicitly allowed, evaluation still throws when an unresolved read is reached.
+ * nanComparisonReads lists missing numeric reads modeled as WR's NaN when used
+ * directly in a match; the missing nodes remain present in the raw graph.
  * Artifact identity reads and unsupported or cyclic structures are rejected.
  */
 export function extractTeamDependencyGraph(
@@ -366,7 +405,7 @@ export function extractTeamDependencyGraph(
   teamId: string,
   targets: TeamGraphTarget[],
   options: GraphExtractionOptions = {}
-): TeamDependencyGraph {
+): ExtractedTeamDependencyGraph {
   const team = database.teams.get(teamId)
   if (!team?.loadoutData.length || !targets.length)
     throw new Error('Team and targets are required')

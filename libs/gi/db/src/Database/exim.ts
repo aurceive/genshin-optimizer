@@ -1,5 +1,6 @@
 import type { IArtifact, ICharacter, IWeapon } from '@genshin-optimizer/gi/good'
 import type { OptConfig } from './DataManagers/OptConfigDataManager'
+import type { TeamOptimizerCheckpoint } from './DataManagers/TeamOptimizerCheckpointDataManager'
 
 export const GOSource = 'Genshin Optimizer' as const
 
@@ -48,6 +49,7 @@ export type IGO = {
   dbVersion: number
   source: typeof GOSource
   buildSettings?: Array<OptConfig & { id: string }>
+  teamOptimizerCheckpoints?: Array<TeamOptimizerCheckpoint & { id: string }>
   [gokey: string]: unknown
 }
 

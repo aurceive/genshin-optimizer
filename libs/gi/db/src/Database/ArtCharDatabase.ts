@@ -22,6 +22,7 @@ import { PandoOptConfigDataManager } from './DataManagers/PandoOptConfigDataMana
 import { PandoTeamDataManager } from './DataManagers/PandoTeamDataManager'
 import { TeamCharacterDataManager } from './DataManagers/TeamCharacterDataManager'
 import { TeamDataManager } from './DataManagers/TeamDataManager'
+import { TeamOptimizerCheckpointDataManager } from './DataManagers/TeamOptimizerCheckpointDataManager'
 import { WeaponDataManager } from './DataManagers/WeaponDataManager'
 import type { IGO, ImportResult } from './exim'
 import { GOSource, newImportResult } from './exim'
@@ -40,6 +41,7 @@ export class ArtCharDatabase extends Database {
   pandoGeneratedBuildList: PandoGeneratedBuildListDataManager
   pandoOptConfigs: PandoOptConfigDataManager
   pandoTeams: PandoTeamDataManager
+  teamOptimizerCheckpoints: TeamOptimizerCheckpointDataManager
 
   dbMeta: DBMetaEntry
   displayWeapon: DisplayWeaponEntry
@@ -90,6 +92,7 @@ export class ArtCharDatabase extends Database {
     this.pandoGeneratedBuildList = new PandoGeneratedBuildListDataManager(this)
     this.pandoOptConfigs = new PandoOptConfigDataManager(this)
     this.pandoTeams = new PandoTeamDataManager(this)
+    this.teamOptimizerCheckpoints = new TeamOptimizerCheckpointDataManager(this)
 
     // Handle DataEntries
     this.dbMeta = new DBMetaEntry(this)
@@ -117,6 +120,9 @@ export class ArtCharDatabase extends Database {
     this.pandoGeneratedBuildList.followAny(updateLastEdit)
     this.pandoOptConfigs.followAny(updateLastEdit)
     this.pandoTeams.followAny(updateLastEdit)
+    this.teamOptimizerCheckpoints.followAny((_key, reason) => {
+      if (reason !== 'invalid') updateLastEdit()
+    })
     this.displayWeapon.follow(updateLastEdit)
     this.displayArtifact.follow(updateLastEdit)
     this.displayCharacter.follow(updateLastEdit)
@@ -140,6 +146,7 @@ export class ArtCharDatabase extends Database {
       this.pandoGeneratedBuildList,
       this.pandoOptConfigs,
       this.pandoTeams,
+      this.teamOptimizerCheckpoints,
     ] as const
   }
   get dataEntries() {
@@ -229,6 +236,8 @@ export class ArtCharDatabase extends Database {
     this.storage.setDBIndex(this.dbIndex)
   }
   swapStorage(other: ArtCharDatabase) {
+    this.teamOptimizerCheckpoints.assertCanSaveTo(other.storage)
+    other.teamOptimizerCheckpoints.assertCanSaveTo(this.storage)
     this.clearStorage()
     other.clearStorage()
 

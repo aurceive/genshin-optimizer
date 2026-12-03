@@ -21,9 +21,6 @@ import type {
   UnitAddress,
 } from './CustomMultiTarget'
 import {
-  MAX_DESC_LENGTH,
-  MAX_NAME_LENGTH,
-  OperationSpecs,
   initCustomFunction,
   initCustomFunctionArgument,
   initCustomMultiTarget,
@@ -32,6 +29,9 @@ import {
   isEnclosing,
   itemAddressValue,
   itemPartFinder,
+  MAX_DESC_LENGTH,
+  MAX_NAME_LENGTH,
+  OperationSpecs,
   targetListToExpression,
   unitPartFinder,
   validateCustomMultiTarget,
@@ -94,25 +94,31 @@ import type {
   Team,
 } from './TeamDataManager'
 import { defLoadoutExportSetting } from './TeamDataManager'
+import type {
+  TeamOptimizerCheckpoint,
+  TeamOptimizerRunConfig,
+} from './TeamOptimizerCheckpointDataManager'
+import { TeamOptimizerCheckpointDataManager } from './TeamOptimizerCheckpointDataManager'
 import type { ICachedWeapon } from './WeaponDataManager'
 import {
   defaultInitialWeapon,
   defaultInitialWeaponKey,
   initialWeapon,
 } from './WeaponDataManager'
+
 export type {
+  AddressItemTypesMap,
+  ArgumentAddress,
   ArtifactData,
   ArtSetExclusion,
   ArtSetExclusionKey,
-  AddressItemTypesMap,
-  ArgumentAddress,
   BonusStats,
   BuildTc,
   BuildTcArtifactSlot,
-  CustomMultiTarget,
-  CustomTarget,
   CustomFunction,
   CustomFunctionArgument,
+  CustomMultiTarget,
+  CustomTarget,
   EnclosingOperation,
   ExpressionItem,
   ExpressionOperation,
@@ -148,6 +154,8 @@ export type {
   StatFilters,
   Team,
   TeamCharacter,
+  TeamOptimizerCheckpoint,
+  TeamOptimizerRunConfig,
   UnitAddress,
 }
 export {
@@ -173,6 +181,7 @@ export {
   MAX_NAME_LENGTH,
   maxBuildsToShowList,
   newPandoStatFilterTag,
+  OperationSpecs,
   pandoCritModeKeys,
   pandoMaxBuildsToShowDefault,
   pandoMaxBuildsToShowList,
@@ -180,9 +189,9 @@ export {
   pandoStatFilterStatKeys,
   pandoStatFilterStatQtKeys,
   pandoTeammateMembers,
-  OperationSpecs,
-  targetListToExpression,
   pandoTeamSrcKeys,
+  TeamOptimizerCheckpointDataManager,
+  targetListToExpression,
   toBuildTc,
   unitPartFinder,
   validateArtifact,

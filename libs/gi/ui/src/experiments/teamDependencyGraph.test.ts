@@ -3,11 +3,14 @@ import { SandboxStorage } from '@genshin-optimizer/common/database'
 import { allArtifactSlotKeys } from '@genshin-optimizer/gi/consts'
 import type { ICachedArtifact } from '@genshin-optimizer/gi/db'
 import { ArtCharDatabase } from '@genshin-optimizer/gi/db'
+import { computeUIData } from '@genshin-optimizer/gi/uidata'
 import {
+  compareEq,
   constant,
   customRead,
   data,
   dynRead,
+  input,
   lookup,
   resetData,
   sum,
@@ -87,6 +90,47 @@ describe('symbolic WR graph', () => {
         new Set()
       )
     ).toThrow('Unknown dynamic read')
+  })
+
+  it('preserves WR NaN equality semantics without masking other missing uses', () => {
+    const missing = customRead(['missing'])
+    const comparison = compareEq(missing, dynRead('x'), 7, 3)
+    const graph = extractDependencyGraph(
+      [{ node: comparison, layers: [] }],
+      new Set(['x'])
+    )
+    expect(graph.nanComparisonReads).toEqual([['missing']])
+    expect(graph.unresolvedReads).toEqual([])
+    expect(graph.nodes.some((node) => node.operation === 'missing')).toBe(true)
+    expect(computeUIData([]).get(missing).value).toBeNaN()
+    expect(computeUIData([]).get(compareEq(missing, 1, 7, 3)).value).toBe(3)
+    const reads: string[][] = []
+    expect(
+      evaluateDependencyGraph(
+        graph,
+        { x: 1 },
+        {
+          onNaNComparisonRead: (path) => reads.push([...path]),
+        }
+      )
+    ).toEqual([3])
+    expect(reads).toEqual([['missing']])
+    expect(() => evaluateDependencyGraph(graph, {})).toThrow('dynamic input')
+
+    const mixed = sum(missing, comparison)
+    expect(() =>
+      extractDependencyGraph([{ node: mixed, layers: [] }], new Set(['x']))
+    ).toThrow('Unresolved numeric reads')
+    const mixedGraph = extractDependencyGraph(
+      [{ node: mixed, layers: [] }],
+      new Set(['x']),
+      { allowUnresolvedReads: true }
+    )
+    expect(mixedGraph.nanComparisonReads).toEqual([['missing']])
+    expect(mixedGraph.unresolvedReads).toEqual([['missing']])
+    expect(() => evaluateDependencyGraph(mixedGraph, { x: 1 })).toThrow(
+      'Unresolved numeric read'
+    )
   })
 })
 
@@ -271,15 +315,69 @@ describe.skipIf(!process.env['GO_TEAM_BASELINE_EXPORT'])(
         { teamCharId: find('Mitya'), customTarget: 'DMG*ERM' },
         { teamCharId: find('Valeriy'), customTarget: 'Fav prob' },
       ]
-      const graph = extractTeamDependencyGraph(db, 'team_77', targets, {
-        allowUnresolvedReads: true,
-      })
+      const graph = extractTeamDependencyGraph(db, 'team_77', targets)
       expect(graph.dynamicKeys).toContain(
         artifactInputKey(find('Sucrose'), 'art', 'eleMas')
       )
-      console.log(
-        `team_77 graph: ${graph.nodes.length} nodes, ${graph.dynamicKeys.length} dynamic inputs, ${graph.unresolvedReads.length} unresolved reads`
+      expect(graph.unresolvedReads).toEqual([])
+      expect(graph.nanComparisonReads).toEqual(
+        Array.from({ length: 5 }, () => ['flags', 'isHexerei'])
       )
+      console.log(
+        `team_77 graph: ${graph.nodes.length} nodes, ${graph.dynamicKeys.length} dynamic inputs, ${graph.nanComparisonReads.length} NaN comparison reads`
+      )
+      const parents = new Map<number, number[]>()
+      graph.nodes.forEach((node, id) => {
+        node.operands.forEach((child) => {
+          const entries = parents.get(child) ?? []
+          entries.push(id)
+          parents.set(child, entries)
+        })
+      })
+      const guardSettings = graph.nodes.flatMap((node, id) => {
+        if (node.operation !== 'missing') return []
+        const [comparisonId] = parents.get(id)!
+        const [guardId] = parents.get(comparisonId)!
+        const guard = graph.nodes[guardId]
+        expect(guard.operation).toBe('match')
+        expect(guard.operands[2]).toBe(comparisonId)
+        const condition = graph.nodes[guard.operands[0]]
+        expect(condition.path).toEqual([
+          'conditional',
+          'ADayCarvedFromRisingWinds',
+          'set4',
+        ])
+        const fixed =
+          condition.operation === 'read'
+            ? graph.nodes[condition.operands[0]].value
+            : condition.value
+        const [gateId] = parents.get(guardId)!
+        const gate = graph.nodes[gateId]
+        expect(gate.operation).toBe('threshold')
+        expect(gate.operands[2]).toBe(guardId)
+        expect(graph.nodes[gate.operands[1]].value).toBe(4)
+        const setRead = graph.nodes[gate.operands[0]]
+        expect(setRead.path).toEqual(['artSet', 'ADayCarvedFromRisingWinds'])
+        const dynamic = graph.nodes[setRead.operands[0]]
+        expect(dynamic.operation).toBe('dynamic')
+        const [memberId] = JSON.parse(dynamic.path![1])
+        return [{ fixed, character: db.teamChars.get(memberId)?.key }]
+      })
+      expect(
+        guardSettings.filter(({ fixed }) => fixed === undefined)
+      ).toHaveLength(2)
+      expect(guardSettings.filter(({ fixed }) => fixed === 'on')).toHaveLength(
+        3
+      )
+      console.log('NaN read guards:', JSON.stringify(guardSettings))
+
+      for (const { teamCharId } of targets) {
+        const member = db.teamChars.get(teamCharId)!
+        const calc = getTeamDataCalc(db, 'team_77', db.gender, teamCharId, 0)![
+          member.key
+        ]!.target
+        expect(calc.get(input.flags.isHexerei).value).toBeNaN()
+      }
       const selected = team.loadoutData.map((loadout) => {
         const artifacts = db.teams.getLoadoutArtifacts(loadout!)
         return allArtifactSlotKeys.map((slot) => {
@@ -302,7 +400,24 @@ describe.skipIf(!process.env['GO_TEAM_BASELINE_EXPORT'])(
         ]
         builds.push(swapped)
       }
-      for (const arts of builds) {
+      // These additional synthetic set assignments exercise the fixed "on"
+      // condition at four pieces; they are not claims about the inventory.
+      const syntheticSets = ids.map((_, i) =>
+        selected.map((arts, j) =>
+          i === j
+            ? arts.map((art, k) =>
+                k < 4
+                  ? { ...art, setKey: 'ADayCarvedFromRisingWinds' as const }
+                  : art
+              )
+            : arts
+        )
+      )
+      let nanComparisonsReached = 0
+      for (const [buildIndex, arts] of [
+        ...builds,
+        ...syntheticSets,
+      ].entries()) {
         const overrides = Object.fromEntries(
           ids.map((id, i) => [id, { art: arts[i] }])
         )
@@ -325,9 +440,20 @@ describe.skipIf(!process.env['GO_TEAM_BASELINE_EXPORT'])(
           )
           return calc.get(calc.data[0].display!['custom'][index]).value
         })
-        const actual = evaluateDependencyGraph(graph, values)
+        let reached = 0
+        const actual = evaluateDependencyGraph(graph, values, {
+          onNaNComparisonRead: () => {
+            nanComparisonsReached++
+            reached++
+          },
+        })
         actual.forEach((value, i) => expect(value).toBeCloseTo(concrete[i], 7))
+        if (buildIndex >= builds.length && reached)
+          console.log(
+            `Synthetic four-piece probe for ${db.teamChars.get(ids[buildIndex - builds.length])?.key}: ${reached} NaN comparisons reached`
+          )
       }
+      expect(nanComparisonsReached).toBeGreaterThan(0)
     })
   }
 )

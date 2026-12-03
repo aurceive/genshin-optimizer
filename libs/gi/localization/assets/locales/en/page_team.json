@@ -80,6 +80,36 @@
     "name": "Team Name",
     "desc": "Team Description"
   },
+  "teamOptimizer": {
+    "title": "Experimental team optimizer",
+    "notice": "Heuristic search: results are verified, but are not proven optimal. Weapons and team settings are fixed.",
+    "objective": "Objective",
+    "selectObjective": "Choose an objective",
+    "constraint": "Minimum constraint (optional)",
+    "none": "None",
+    "minimum": "Minimum value",
+    "budget": "Maximum candidates per run",
+    "start": "Start from current builds",
+    "restart": "Restart from saved best",
+    "stop": "Stop",
+    "invalidSettings": "Choose an objective, a valid constraint minimum, and a positive candidate budget.",
+    "invalidSavedRuns": "Some saved optimizer runs are invalid and were preserved for recovery; see the console for details.",
+    "snapshotNotice": "Results refer to the search snapshot. Artifacts shown reflect the current database; if it changed, they may differ. Restarting checks the snapshot identity and starts a new search from the saved best, not the previous search frontier.",
+    "missingArtifacts": "Some artifacts in the saved result no longer exist in this database.",
+    "score": "Objective",
+    "constraintValues": "Constraint values",
+    "status": "Status",
+    "candidates": "Candidates visited",
+    "verified": "Calculator checks",
+    "infeasible": "Failed constraints",
+    "statuses": {
+      "running": "Running when last saved",
+      "neighborhood-exhausted": "Neighborhood exhausted (not a proof)",
+      "budget": "Candidate budget reached",
+      "cancelled": "Stopped",
+      "failed": "Failed"
+    }
+  },
   "loadout": {
     "edit": "Edit Loadout",
     "name": "Loadout Name",
