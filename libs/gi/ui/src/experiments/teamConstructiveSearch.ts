@@ -26,9 +26,10 @@ export async function* runConstructiveTeamSearch(
   constraints: { target: TeamGraphTarget; minimum: number }[],
   options: Pick<
     RegionSearchOptions,
-    'maxRegions' | 'progressEvery' | 'signal' | 'resume'
+    'maxRegions' | 'progressEvery' | 'signal' | 'resume' | 'metrics'
   > & { algorithm?: 'constructive-regions-v1' | 'constructive-regions-v2' }
 ) {
+  const preparationStarted = options.metrics ? performance.now() : 0
   const algorithm = options.algorithm ?? 'constructive-regions-v2'
   const good = database.exportGOOD()
   delete good.teamOptimizerCheckpoints
@@ -62,6 +63,8 @@ export async function* runConstructiveTeamSearch(
           .sort(),
       }))
     )
+    if (options.metrics)
+      options.metrics.preparationMs += performance.now() - preparationStarted
     yield* searchTeamRegions({
       ...options,
       variables,
@@ -265,6 +268,8 @@ export async function* runConstructiveTeamSearch(
   const context = Array.from(new Uint8Array(hash))
     .map((byte) => byte.toString(16).padStart(2, '0'))
     .join('')
+  if (options.metrics)
+    options.metrics.preparationMs += performance.now() - preparationStarted
   yield* searchTeamRegions({
     ...options,
     variables,

@@ -1,17 +1,13 @@
 import { matchingSupportedDomains } from './teamConstraintPropagation'
+import type {
+  RegionVariable,
+  SearchRange,
+  SearchRegion,
+} from './teamSearchSpace'
+import { createSearchSpace } from './teamSearchSpace'
 import type { SearchAssignment, SearchEvaluation } from './teamSearchTypes'
 
-export type RegionVariable = {
-  member: string
-  slot: number
-  candidates: readonly string[]
-  /** Contiguous groups, if set choices should be split before item choices. */
-  groups?: readonly string[]
-  priority?: number
-}
-
-type Range = [number, number]
-type Region = Range[]
+export type { RegionVariable } from './teamSearchSpace'
 
 export type RegionSearchCounts = {
   regions: number
@@ -27,7 +23,7 @@ export type RegionSearchCounts = {
 
 export type RegionSearchState = {
   domains: string
-  frontier: Region[]
+  frontier: SearchRegion[]
   counts: RegionSearchCounts
   best?: { assignment: SearchAssignment; evaluation: SearchEvaluation }
 }
@@ -36,6 +32,30 @@ export type RegionSearchEvent = {
   kind: 'incumbent' | 'progress' | 'finished'
   state: RegionSearchState
   reason?: 'exhausted' | 'budget' | 'cancelled'
+}
+
+export type RegionSearchMetrics = {
+  preparationMs: number
+  matchingMs: number
+  setsMs: number
+  verificationMs: number
+  totalCartesian: string
+  frontierCartesian: string
+  frontierRegions: number
+  maxFrontierRegions: number
+}
+
+export function createRegionSearchMetrics(): RegionSearchMetrics {
+  return {
+    preparationMs: 0,
+    matchingMs: 0,
+    setsMs: 0,
+    verificationMs: 0,
+    totalCartesian: '0',
+    frontierCartesian: '0',
+    frontierRegions: 0,
+    maxFrontierRegions: 0,
+  }
 }
 
 export type RegionSearchOptions = {
@@ -49,6 +69,7 @@ export type RegionSearchOptions = {
     domains: readonly (readonly string[])[]
   ) => readonly (readonly string[])[] | undefined
   propagateAllDifferent?: boolean
+  metrics?: RegionSearchMetrics
   verify: (assignment: SearchAssignment) => SearchEvaluation
   maxRegions: number
   progressEvery: number
@@ -111,24 +132,11 @@ export async function* searchTeamRegions(
     throw new Error('maxRegions must be a positive safe integer')
   if (!Number.isSafeInteger(progressEvery) || progressEvery <= 0)
     throw new Error('progressEvery must be a positive safe integer')
-  if (!variables.length) throw new Error('Search requires variables')
-  const slots = new Set<string>()
-  for (const variable of variables) {
-    const key = JSON.stringify([variable.member, variable.slot])
-    if (slots.has(key)) throw new Error(`Duplicate variable ${key}`)
-    slots.add(key)
-    if (new Set(variable.candidates).size !== variable.candidates.length)
-      throw new Error(`Duplicate candidate in ${key}`)
-    if (
-      variable.groups &&
-      variable.groups.length !== variable.candidates.length
-    )
-      throw new Error(`Invalid candidate groups in ${key}`)
-  }
+  const space = createSearchSpace(variables, options.context)
   const indices = variables.map(
     ({ candidates }) => new Map(candidates.map((id, i) => [id, i]))
   )
-  const domains = JSON.stringify({ variables, context: options.context })
+  const domains = space.identity
   const state: RegionSearchState = options.resume
     ? copyState(options.resume)
     : {
@@ -147,21 +155,28 @@ export async function* searchTeamRegions(
         },
       }
   if (state.domains !== domains) throw new Error('Search domains changed')
-  for (const region of state.frontier)
-    if (
-      region.length !== variables.length ||
-      region.some(
-        ([start, end], i) =>
-          !Number.isSafeInteger(start) ||
-          !Number.isSafeInteger(end) ||
-          start < 0 ||
-          end < start ||
-          end > variables[i].candidates.length
+  for (const region of state.frontier) space.validateRegion(region)
+  function recordFrontierMaximum() {
+    if (options.metrics)
+      options.metrics.maxFrontierRegions = Math.max(
+        options.metrics.maxFrontierRegions,
+        state.frontier.length
       )
-    )
-      throw new Error('Invalid search frontier')
+  }
+  recordFrontierMaximum()
+  function measureFrontier() {
+    if (!options.metrics) return
+    options.metrics.totalCartesian = space.total.toString()
+    options.metrics.frontierCartesian = state.frontier
+      .reduce((sum, region) => sum + space.regionSize(region), BigInt(0))
+      .toString()
+    options.metrics.frontierRegions = state.frontier.length
+  }
   if (state.best) {
+    const verificationStarted = options.metrics ? performance.now() : 0
     const verified = options.verify(state.best.assignment)
+    if (options.metrics)
+      options.metrics.verificationMs += performance.now() - verificationStarted
     if (
       !verified.feasible ||
       verified.objective !== state.best.evaluation.objective ||
@@ -203,8 +218,11 @@ export async function* searchTeamRegions(
       : undefined
     while (!rejected) {
       const previousSizes = available.map((domain) => domain.length)
+      const matchingStarted = options.metrics ? performance.now() : 0
       if (options.propagateAllDifferent) {
         const supported = matchingSupportedDomains(available)
+        if (options.metrics)
+          options.metrics.matchingMs += performance.now() - matchingStarted
         if (!supported) {
           rejected = 'incompatible'
           break
@@ -216,16 +234,28 @@ export async function* searchTeamRegions(
             0
           )
         available = supported
-      } else if (!hasMatching(available)) {
-        rejected = 'incompatible'
-        break
+      } else {
+        const possible = hasMatching(available)
+        if (options.metrics)
+          options.metrics.matchingMs += performance.now() - matchingStarted
+        if (!possible) {
+          rejected = 'incompatible'
+          break
+        }
       }
-      if (!options.setsPossible(available)) {
+      const setsStarted = options.metrics ? performance.now() : 0
+      const possibleSets = options.setsPossible(available)
+      if (options.metrics)
+        options.metrics.setsMs += performance.now() - setsStarted
+      if (!possibleSets) {
         rejected = 'setRejected'
         break
       }
       if (options.propagateSets) {
+        const propagationStarted = options.metrics ? performance.now() : 0
         const supported = options.propagateSets(available)
+        if (options.metrics)
+          options.metrics.setsMs += performance.now() - propagationStarted
         if (!supported) {
           rejected = 'setRejected'
           break
@@ -294,18 +324,23 @@ export async function* searchTeamRegions(
           while (boundary < end && groups[boundary] === groups[choice])
             boundary++
         }
-        const remaining = region.map((range) => [...range] as Range)
+        const remaining = region.map((range) => [...range] as SearchRange)
         remaining[i] = [boundary, end]
-        const first = region.map((range) => [...range] as Range)
+        const first = region.map((range) => [...range] as SearchRange)
         first[i] = [choice, boundary]
         if (boundary < end) state.frontier.push(remaining)
         state.frontier.push(first)
+        recordFrontierMaximum()
       } else {
-        const assignment: SearchAssignment = {}
+        const assignment: SearchAssignment = Object.create(null)
         variables.forEach(({ member, slot }, i) => {
           ;(assignment[member] ??= [])[slot] = available[i][0]
         })
+        const verificationStarted = options.metrics ? performance.now() : 0
         const evaluation = options.verify(assignment)
+        if (options.metrics)
+          options.metrics.verificationMs +=
+            performance.now() - verificationStarted
         if (
           !Number.isFinite(evaluation.objective) ||
           evaluation.constraints.some((value) => !Number.isFinite(value))
@@ -318,15 +353,18 @@ export async function* searchTeamRegions(
           evaluation.objective > state.best.evaluation.objective
         ) {
           state.best = { assignment, evaluation }
+          measureFrontier()
           yield { kind: 'incumbent', state: copyState(state) }
         }
       }
     }
     if (processed % progressEvery === 0) {
+      measureFrontier()
       yield { kind: 'progress', state: copyState(state) }
       await new Promise<void>((resolve) => setTimeout(resolve, 0))
     }
   }
+  measureFrontier()
   yield {
     kind: 'finished',
     state: copyState(state),

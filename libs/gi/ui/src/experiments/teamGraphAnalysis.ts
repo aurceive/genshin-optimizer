@@ -1,4 +1,5 @@
 import type { TeamDependencyGraph } from './teamDependencyGraph'
+import { evaluateDependencyGraph } from './teamDependencyGraph'
 
 export type RootDependencies = {
   dynamicKeys: string[]
@@ -29,6 +30,7 @@ export function collectRootDependencies(
         const reads = comparisonOperand ? nanComparisonReads : unresolvedReads
         reads.set(JSON.stringify(node.path), [...node.path])
       }
+
       if (visited.has(id)) return
       active.add(id)
 
@@ -57,4 +59,37 @@ export function collectRootDependencies(
       ),
     }
   })
+}
+
+/**
+ * Probe a graph root using one member's artifact inputs. This is diagnostic:
+ * it neither proves the graph matches the calculator nor rejects search regions.
+ */
+export function createLocalConstraintProbe(
+  graph: TeamDependencyGraph,
+  rootIndex: number,
+  member: string
+): (inputs: Readonly<Record<string, number>>) => number {
+  if (
+    !Number.isSafeInteger(rootIndex) ||
+    rootIndex < 0 ||
+    rootIndex >= graph.roots.length
+  )
+    throw new Error('Invalid graph root')
+  const dependencies = collectRootDependencies(graph)[rootIndex]
+  if (dependencies.unresolvedReads.length)
+    throw new Error('Local constraint has unresolved reads')
+  for (const key of dependencies.dynamicKeys) {
+    const parsed: unknown = JSON.parse(key)
+    if (
+      !Array.isArray(parsed) ||
+      parsed.length !== 3 ||
+      parsed[0] !== member ||
+      (parsed[1] !== 'art' && parsed[1] !== 'artSet') ||
+      typeof parsed[2] !== 'string'
+    )
+      throw new Error('Constraint is not local to the requested member')
+  }
+  const localGraph = { ...graph, roots: [graph.roots[rootIndex]] }
+  return (inputs) => evaluateDependencyGraph(localGraph, inputs)[0]
 }

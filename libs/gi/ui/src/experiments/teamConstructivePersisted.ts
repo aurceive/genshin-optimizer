@@ -4,7 +4,7 @@ import type {
 } from '@genshin-optimizer/gi/db'
 import { runConstructiveTeamSearch } from './teamConstructiveSearch'
 import type { TeamGraphTarget } from './teamDependencyGraph'
-import type { RegionSearchEvent } from './teamRegionSearch'
+import type { RegionSearchEvent, RegionSearchMetrics } from './teamRegionSearch'
 
 export async function* runPersistedConstructiveTeamSearch(
   database: ArtCharDatabase,
@@ -16,6 +16,7 @@ export async function* runPersistedConstructiveTeamSearch(
     progressEvery: number
     signal?: AbortSignal
     resumeId?: string
+    metrics?: RegionSearchMetrics
   }
 ): AsyncGenerator<RegionSearchEvent & { runId: string }> {
   const saved = options.resumeId

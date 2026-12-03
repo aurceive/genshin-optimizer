@@ -1,9 +1,54 @@
+/** Components of the variable/item incidence graph; no item crosses components. */
+export function candidateComponents(
+  domains: readonly (readonly string[])[]
+): number[][] {
+  const parent = domains.map((_, i) => i)
+  function root(i: number): number {
+    while (parent[i] !== i) {
+      parent[i] = parent[parent[i]]
+      i = parent[i]
+    }
+    return i
+  }
+  const firstOwner = new Map<string, number>()
+  domains.forEach((domain, i) => {
+    for (const id of domain) {
+      const owner = firstOwner.get(id)
+      if (owner === undefined) firstOwner.set(id, i)
+      else parent[root(i)] = root(owner)
+    }
+  })
+  const components = new Map<number, number[]>()
+  domains.forEach((_, i) => {
+    const r = root(i)
+    const component = components.get(r) ?? []
+    component.push(i)
+    components.set(r, component)
+  })
+  return [...components.values()]
+}
+
 /**
  * Remove every choice that cannot occur in any all-different assignment.
  * The matching's alternating graph identifies supported choices without
  * constructing a separate matching for every candidate.
  */
 export function matchingSupportedDomains(
+  domains: readonly (readonly string[])[]
+): string[][] | undefined {
+  const components = candidateComponents(domains)
+  const result: string[][] = Array(domains.length)
+  for (const component of components) {
+    const supported = matchingComponent(component.map((i) => domains[i]))
+    if (!supported) return undefined
+    component.forEach((variable, i) => {
+      result[variable] = supported[i]
+    })
+  }
+  return result
+}
+
+function matchingComponent(
   domains: readonly (readonly string[])[]
 ): string[][] | undefined {
   const owner = new Map<string, number>()

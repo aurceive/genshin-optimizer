@@ -6,7 +6,11 @@ import { ArtCharDatabase } from '@genshin-optimizer/gi/db'
 import { createTeamCandidateEvaluator } from './teamCandidate'
 import { runPersistedConstructiveTeamSearch } from './teamConstructivePersisted'
 import { runConstructiveTeamSearch } from './teamConstructiveSearch'
-import type { RegionSearchEvent } from './teamRegionSearch'
+import {
+  createRegionSearchMetrics,
+  type RegionSearchEvent,
+} from './teamRegionSearch'
+import { restoreSearchSpace } from './teamSearchSpace'
 
 describe.skipIf(!process.env['GO_TEAM_BASELINE_EXPORT'])(
   'private constructive team search',
@@ -114,6 +118,11 @@ describe.skipIf(!process.env['GO_TEAM_BASELINE_EXPORT'])(
       expect(firstRun?.state.best).toBeUndefined()
       expect(firstRun?.reason).toBe('budget')
       if (!firstRun) throw new Error('Search did not save its frontier')
+      const restoredSpace = restoreSearchSpace(firstRun.state.domains)
+      const firstAddress = { model: restoredSpace.identity, index: '0' }
+      expect(
+        restoredSpace.addressOf(restoredSpace.pointAt(firstAddress))
+      ).toEqual(firstAddress)
       expect(db.teamOptimizerCheckpoints.get(firstRun.runId)).toMatchObject({
         version: 3,
         algorithm: 'constructive-regions-v2',
@@ -166,6 +175,7 @@ describe.skipIf(!process.env['GO_TEAM_BASELINE_EXPORT'])(
         restored.teamOptimizerCheckpoints.get(firstRun.runId)?.status
       ).toBe('budget')
       const started = performance.now()
+      const metrics = createRegionSearchMetrics()
       let firstMs: number | undefined
       let finished: (RegionSearchEvent & { runId: string }) | undefined
       for await (const event of runPersistedConstructiveTeamSearch(
@@ -176,6 +186,7 @@ describe.skipIf(!process.env['GO_TEAM_BASELINE_EXPORT'])(
         {
           maxRegions: Number(process.env['GO_TEAM_REGION_BUDGET'] ?? 2000),
           progressEvery: 100,
+          metrics,
         }
       )) {
         if (process.env['GO_TEAM_TRACE_PROGRESS'] && event.kind === 'progress')
@@ -254,6 +265,10 @@ describe.skipIf(!process.env['GO_TEAM_BASELINE_EXPORT'])(
           best: finished?.state.best?.evaluation.objective,
           baseline: 8267474.407699972,
           counts: finished?.state.counts,
+          metrics,
+          checkpointStateBytes: new TextEncoder().encode(
+            JSON.stringify(finished.state)
+          ).length,
           reason: finished?.reason,
         })
       )

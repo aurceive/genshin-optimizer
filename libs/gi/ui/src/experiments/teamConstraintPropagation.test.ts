@@ -1,6 +1,16 @@
-import { matchingSupportedDomains } from './teamConstraintPropagation'
+import {
+  candidateComponents,
+  matchingSupportedDomains,
+} from './teamConstraintPropagation'
 
 describe('all-different domain propagation', () => {
+  it('finds independent components using shared item identities, not slot names', () => {
+    expect(
+      candidateComponents([['a', 'b'], ['c'], ['b', 'd'], ['e'], ['d', 'f']])
+    ).toEqual([[0, 2, 4], [1], [3]])
+    expect(candidateComponents([[], ['a']])).toEqual([[0], [1]])
+  })
+
   it('removes choices that cannot belong to a matching', () => {
     expect(
       matchingSupportedDomains([
@@ -66,6 +76,44 @@ describe('all-different domain propagation', () => {
       ['b', 'c', 'd'],
       ['a', 'c', 'd', 'e'],
       ['a', 'b', 'c', 'd', 'e'],
+    ]
+    for (const a of choices)
+      for (const b of choices)
+        for (const c of choices)
+          for (const d of choices) {
+            const domains = [a, b, c, d]
+            const assignments = a.flatMap((w) =>
+              b.flatMap((x) =>
+                c.flatMap((y) =>
+                  d
+                    .filter((z) => new Set([w, x, y, z]).size === 4)
+                    .map((z) => [w, x, y, z])
+                )
+              )
+            )
+            const result = matchingSupportedDomains(domains)
+            if (!assignments.length) expect(result).toBeUndefined()
+            else
+              expect(result).toEqual(
+                domains.map((domain, i) =>
+                  domain.filter((id) =>
+                    assignments.some((assignment) => assignment[i] === id)
+                  )
+                )
+              )
+          }
+  })
+
+  it('preserves every supported choice with separate and bridged components', () => {
+    const choices = [
+      [],
+      ['a'],
+      ['b'],
+      ['x'],
+      ['y'],
+      ['a', 'b'],
+      ['x', 'y'],
+      ['b', 'x'],
     ]
     for (const a of choices)
       for (const b of choices)

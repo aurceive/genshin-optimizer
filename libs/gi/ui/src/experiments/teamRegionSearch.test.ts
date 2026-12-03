@@ -3,7 +3,11 @@ import {
   areArtifactSetDomainsPossible,
   supportedArtifactSetDomains,
 } from '@genshin-optimizer/gi/solver'
-import { type RegionSearchOptions, searchTeamRegions } from './teamRegionSearch'
+import {
+  createRegionSearchMetrics,
+  type RegionSearchOptions,
+  searchTeamRegions,
+} from './teamRegionSearch'
 
 async function run(options: RegionSearchOptions) {
   const events = []
@@ -17,6 +21,65 @@ describe('constructive region search', () => {
     { member: 'b', slot: 0, candidates: ['x', 'y'] },
     { member: 'c', slot: 0, candidates: ['y', 'z'] },
   ]
+
+  it('reports rectangular frontier volume separately from valid solution counts', async () => {
+    const metrics = createRegionSearchMetrics()
+    const events = await run({
+      variables: [
+        { member: 'a', slot: 0, candidates: ['x', 'y'] },
+        { member: 'b', slot: 0, candidates: ['x', 'y'] },
+      ],
+      setsPossible: () => true,
+      verify: () => ({ objective: 1, constraints: [], feasible: true }),
+      propagateAllDifferent: true,
+      metrics,
+      maxRegions: 1,
+      progressEvery: 1,
+    })
+    expect(metrics.totalCartesian).toBe('4')
+    expect(metrics.frontierCartesian).toBe('4')
+    expect(metrics.frontierRegions).toBe(2)
+    expect(events.at(-1)?.state.counts.verified).toBe(0)
+    expect(metrics.matchingMs).toBeGreaterThanOrEqual(0)
+  })
+
+  it('records the peak between events without changing the search', async () => {
+    const options: RegionSearchOptions = {
+      variables: ['a', 'b', 'c'].map((member) => ({
+        member,
+        slot: 0,
+        candidates: [`${member}1`, `${member}2`],
+      })),
+      setsPossible: () => true,
+      verify: () => ({ objective: 1, constraints: [], feasible: false }),
+      maxRegions: 5,
+      progressEvery: 100,
+    }
+    const metrics = createRegionSearchMetrics()
+    const measured = await run({ ...options, metrics })
+    const plain = await run(options)
+    expect(measured).toEqual(plain)
+    expect(metrics.maxFrontierRegions).toBe(4)
+    expect(metrics.frontierRegions).toBe(2)
+  })
+
+  it('preserves member IDs that collide with object prototypes', async () => {
+    let verified = 0
+    const member = '__proto__'
+    const events = await run({
+      variables: [{ member, slot: 0, candidates: ['x'] }],
+      setsPossible: () => true,
+      verify: (assignment) => {
+        expect(assignment[member]).toEqual(['x'])
+        verified++
+        return { objective: 1, constraints: [], feasible: true }
+      },
+      maxRegions: 1,
+      progressEvery: 1,
+    })
+    expect(verified).toBe(1)
+    expect(events.at(-1)?.state.best?.assignment[member]).toEqual(['x'])
+  })
 
   it('covers exactly the distinct assignments and publishes only feasible improvements', async () => {
     const visited: string[] = []

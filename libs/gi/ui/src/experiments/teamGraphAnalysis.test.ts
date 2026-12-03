@@ -9,6 +9,7 @@ import {
   mergeData,
 } from '@genshin-optimizer/gi/wr'
 import { getTeamDataCalc } from '../hooks/useTeamData'
+import { createTeamCandidateEvaluator } from './teamCandidate'
 import type { TeamDependencyGraph } from './teamDependencyGraph'
 import {
   artifactInputKey,
@@ -16,7 +17,34 @@ import {
   evaluateDependencyGraph,
   extractTeamDependencyGraph,
 } from './teamDependencyGraph'
-import { collectRootDependencies } from './teamGraphAnalysis'
+import {
+  collectRootDependencies,
+  createLocalConstraintProbe,
+} from './teamGraphAnalysis'
+
+it('probes local constraints without assuming other member values', () => {
+  const local = artifactInputKey('a', 'art', 'critRate')
+  const other = artifactInputKey('b', 'art', 'critRate')
+  const graph: TeamDependencyGraph = {
+    nodes: [
+      { operation: 'dynamic', operands: [], path: ['dyn', local] },
+      { operation: 'dynamic', operands: [], path: ['dyn', other] },
+      { operation: 'add', operands: [0, 1] },
+      { operation: 'missing', operands: [], path: ['unknown'] },
+    ],
+    roots: [0, 2, 3],
+    dynamicKeys: [local, other],
+    unresolvedReads: [['unknown']],
+  }
+  expect(createLocalConstraintProbe(graph, 0, 'a')({ [local]: 0.75 })).toBe(
+    0.75
+  )
+  expect(() => createLocalConstraintProbe(graph, 1, 'a')).toThrow('not local')
+  expect(() => createLocalConstraintProbe(graph, 2, 'a')).toThrow('unresolved')
+  expect(() => createLocalConstraintProbe(graph, 3, 'a')).toThrow(
+    'Invalid graph root'
+  )
+})
 
 it('collects dependencies separately for each root, including lookup branches', () => {
   const graph: TeamDependencyGraph = {
@@ -119,6 +147,58 @@ describe.skipIf(!process.env['GO_TEAM_BASELINE_EXPORT'])(
         })
       )
       const original = evaluateDependencyGraph(graph, inputs)
+      const localFav = createLocalConstraintProbe(graph, 1, find('Valeriy'))
+      const valeriyLoadout = team.loadoutData.find(
+        (loadout) => loadout?.teamCharId === find('Valeriy')
+      )
+      if (!valeriyLoadout) throw new Error('Missing Valeriy loadout')
+      const valeriyArts = db.teams.getLoadoutArtifacts(valeriyLoadout)
+      expect(
+        localFav(
+          artifactInputValues(
+            find('Valeriy'),
+            allArtifactSlotKeys.map((slot) => {
+              const art = valeriyArts[slot]
+              if (!art) throw new Error(`Missing ${slot}`)
+              return art
+            })
+          )
+        )
+      ).toBe(original[1])
+      const domain = createTeamCandidateEvaluator(db, 'team_77', targets[0], [
+        { target: targets[1], minimum: 0.9397 },
+      ]).domains[find('Valeriy')]
+      const slot = allArtifactSlotKeys[0]
+      const sample = domain[slot].slice(0, 8)
+      expect(sample).toHaveLength(8)
+      for (const candidate of sample) {
+        const artifacts = allArtifactSlotKeys.map((key) => {
+          const art = key === slot ? candidate : valeriyArts[key]
+          if (!art) throw new Error(`Missing ${key}`)
+          return art
+        })
+        const art = mergeData(artifacts.map(dataObjForArtifact))
+        const member = db.teamChars.get(find('Valeriy'))!
+        const calc = getTeamDataCalc(
+          db,
+          'team_77',
+          db.gender,
+          find('Valeriy'),
+          0,
+          {
+            [find('Valeriy')]: { art },
+          }
+        )![member.key]!.target
+        const index = member.customMultiTargets.findIndex(
+          ({ name }) => name === 'Fav prob'
+        )
+        expect(
+          localFav(artifactInputValues(find('Valeriy'), artifacts))
+        ).toBeCloseTo(
+          calc.get(calc.data[0].display!['custom'][index]).value,
+          12
+        )
+      }
       const sucroseEm = artifactInputKey(find('Sucrose'), 'art', 'eleMas')
       const emSlice = [0, 100, 200].map((delta) =>
         evaluateDependencyGraph(graph, {
