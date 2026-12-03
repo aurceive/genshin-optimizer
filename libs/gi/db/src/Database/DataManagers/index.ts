@@ -95,8 +95,10 @@ import type {
 } from './TeamDataManager'
 import { defLoadoutExportSetting } from './TeamDataManager'
 import type {
+  StoredTeamOptimizerCheckpoint,
   TeamOptimizerCheckpoint,
   TeamOptimizerRunConfig,
+  TeamRegionCheckpoint,
 } from './TeamOptimizerCheckpointDataManager'
 import { TeamOptimizerCheckpointDataManager } from './TeamOptimizerCheckpointDataManager'
 import type { ICachedWeapon } from './WeaponDataManager'
@@ -152,10 +154,12 @@ export type {
   PandoTeammates,
   StatFilterSetting,
   StatFilters,
+  StoredTeamOptimizerCheckpoint,
   Team,
   TeamCharacter,
   TeamOptimizerCheckpoint,
   TeamOptimizerRunConfig,
+  TeamRegionCheckpoint,
   UnitAddress,
 }
 export {

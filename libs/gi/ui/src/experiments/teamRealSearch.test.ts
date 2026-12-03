@@ -81,6 +81,8 @@ describe.skipIf(!process.env['GO_TEAM_BASELINE_EXPORT'])(
       )
       const checkpoint = restored.teamOptimizerCheckpoints.get(runId)
       if (!checkpoint) throw new Error('Checkpoint was not persisted')
+      if (checkpoint.version !== 1)
+        throw new Error('Unexpected checkpoint version')
       expect(checkpoint.objective).toBe(lastScore)
       expect(checkpoint.status).toBe(finished.reason)
       const resumed = runPersistedTeamOptimizerExperiment(

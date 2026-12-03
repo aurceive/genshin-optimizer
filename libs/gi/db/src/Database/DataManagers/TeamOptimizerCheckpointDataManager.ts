@@ -106,14 +106,109 @@ const checkpointSchema = z
 export type TeamOptimizerCheckpoint = z.infer<typeof checkpointSchema>
 export type TeamOptimizerRunConfig = z.infer<typeof configSchema>
 
+const regionStateSchema = z
+  .object({
+    domains: nonempty,
+    frontier: z.array(z.array(z.tuple([count, count]))),
+    counts: z
+      .object({
+        regions: count,
+        incompatible: count,
+        setRejected: count,
+        verified: count,
+        infeasible: count,
+        maxFixed: count,
+      })
+      .strict(),
+    best: z
+      .object({
+        assignment: z.record(
+          nonempty,
+          z.array(nonempty).length(allArtifactSlotKeys.length)
+        ),
+        evaluation: z
+          .object({
+            objective: z.number().finite(),
+            constraints: z.array(z.number().finite()),
+            feasible: z.boolean().refine((value) => value),
+          })
+          .strict(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict()
+
+const regionFields = {
+  version: z.literal(2),
+  teamId: nonempty,
+  algorithm: z.literal('constructive-regions-v1'),
+  config: z
+    .object({
+      objective: targetSchema,
+      constraints: z.array(
+        z
+          .object({ target: targetSchema, minimum: z.number().finite() })
+          .strict()
+      ),
+    })
+    .strict(),
+  state: regionStateSchema,
+  elapsedMs: z.number().finite().nonnegative(),
+  timestamp: count,
+}
+
+const regionCheckpointSchema = z
+  .discriminatedUnion('status', [
+    z
+      .object({
+        ...regionFields,
+        status: z.enum(['running', 'exhausted', 'budget', 'cancelled']),
+        failureMessage: z.never().optional(),
+      })
+      .strict(),
+    z
+      .object({
+        ...regionFields,
+        status: z.literal('failed'),
+        failureMessage: nonempty,
+      })
+      .strict(),
+  ])
+  .refine(({ config, state, status }) => {
+    if (status === 'exhausted' && state.frontier.length) return false
+    if (!state.best) return true
+    const assignments = Object.values(state.best.assignment)
+    const ids = assignments.flat()
+    return (
+      assignments.length === 4 &&
+      new Set(ids).size === ids.length &&
+      state.best.evaluation.constraints.length === config.constraints.length &&
+      config.objective.teamCharId in state.best.assignment &&
+      config.constraints.every(
+        ({ target }) => target.teamCharId in state.best!.assignment
+      )
+    )
+  })
+
+export type TeamRegionCheckpoint = z.infer<typeof regionCheckpointSchema>
+export type StoredTeamOptimizerCheckpoint =
+  | TeamOptimizerCheckpoint
+  | TeamRegionCheckpoint
+
+const storedCheckpointSchema = z.union([
+  checkpointSchema,
+  regionCheckpointSchema,
+])
+
 const storagePrefix = 'teamOptimizerCheckpoint_'
 const idPattern = /^teamOptimizerCheckpoint_\d+$/
 
 export class TeamOptimizerCheckpointDataManager extends DataManager<
   string,
   'teamOptimizerCheckpoints',
-  TeamOptimizerCheckpoint,
-  TeamOptimizerCheckpoint,
+  StoredTeamOptimizerCheckpoint,
+  StoredTeamOptimizerCheckpoint,
   ArtCharDatabase
 > {
   constructor(database: ArtCharDatabase) {
@@ -128,12 +223,12 @@ export class TeamOptimizerCheckpointDataManager extends DataManager<
       )
   }
 
-  override validate(obj: unknown): TeamOptimizerCheckpoint | undefined {
-    const result = checkpointSchema.safeParse(obj)
+  override validate(obj: unknown): StoredTeamOptimizerCheckpoint | undefined {
+    const result = storedCheckpointSchema.safeParse(obj)
     return result.success ? result.data : undefined
   }
 
-  override getStorage(key: string): TeamOptimizerCheckpoint {
+  override getStorage(key: string): StoredTeamOptimizerCheckpoint {
     const raw = this.database.storage.getString(key)
     if (raw === undefined) return super.getStorage(key)
     const result = this.inspectRaw(raw)
@@ -167,7 +262,7 @@ export class TeamOptimizerCheckpointDataManager extends DataManager<
 
   override saveStorageEntry(
     key: string,
-    cached: TeamOptimizerCheckpoint
+    cached: StoredTeamOptimizerCheckpoint
   ): void {
     const raw = this.database.storage.getString(key)
     if (raw !== undefined && 'error' in this.inspectRaw(raw))
@@ -180,10 +275,10 @@ export class TeamOptimizerCheckpointDataManager extends DataManager<
   override set(
     key: string,
     value:
-      | Partial<TeamOptimizerCheckpoint>
+      | Partial<StoredTeamOptimizerCheckpoint>
       | ((
-          value: TeamOptimizerCheckpoint
-        ) => Partial<TeamOptimizerCheckpoint> | void | false),
+          value: StoredTeamOptimizerCheckpoint
+        ) => Partial<StoredTeamOptimizerCheckpoint> | void | false),
     notify = true
   ): boolean {
     // DBStorage.get deletes malformed JSON, so inspect it without invoking get.
@@ -200,7 +295,7 @@ export class TeamOptimizerCheckpointDataManager extends DataManager<
 
   private inspectRaw(
     raw: string
-  ): { value: TeamOptimizerCheckpoint } | { error: string } {
+  ): { value: StoredTeamOptimizerCheckpoint } | { error: string } {
     let value: unknown
     try {
       value = JSON.parse(raw)
@@ -213,7 +308,7 @@ export class TeamOptimizerCheckpointDataManager extends DataManager<
       : { error: 'Invalid checkpoint schema' }
   }
 
-  new(value: TeamOptimizerCheckpoint): string | undefined {
+  new(value: StoredTeamOptimizerCheckpoint): string | undefined {
     const id = this.generateKey(
       new Set(
         this.database.storage.keys.filter((key) =>

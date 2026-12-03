@@ -4,7 +4,10 @@ import {
 } from '@genshin-optimizer/common/database'
 import { allArtifactSlotKeys } from '@genshin-optimizer/gi/consts'
 import { ArtCharDatabase } from '../ArtCharDatabase'
-import type { TeamOptimizerCheckpoint } from './TeamOptimizerCheckpointDataManager'
+import type {
+  TeamOptimizerCheckpoint,
+  TeamRegionCheckpoint,
+} from './TeamOptimizerCheckpointDataManager'
 
 const checkpoint = (): TeamOptimizerCheckpoint => ({
   version: 1,
@@ -40,6 +43,52 @@ const checkpoint = (): TeamOptimizerCheckpoint => ({
 })
 
 describe('TeamOptimizerCheckpointDataManager', () => {
+  it('preserves a constructive frontier before the first solution alongside old runs', () => {
+    const storage = createTestSandboxStorage()
+    const db = new ArtCharDatabase(1, storage)
+    const oldId = db.teamOptimizerCheckpoints.new(checkpoint())!
+    const region: TeamRegionCheckpoint = {
+      version: 2,
+      algorithm: 'constructive-regions-v1',
+      teamId: 'team_1',
+      config: { objective: checkpoint().config.objective, constraints: [] },
+      state: {
+        domains: 'domain-identity',
+        frontier: [
+          [
+            [0, 3],
+            [0, 2],
+          ],
+        ],
+        counts: {
+          regions: 1,
+          incompatible: 0,
+          setRejected: 0,
+          verified: 0,
+          infeasible: 0,
+          maxFixed: 0,
+        },
+      },
+      elapsedMs: 1,
+      timestamp: 123,
+      status: 'budget',
+    }
+    const id = db.teamOptimizerCheckpoints.new(region)!
+    expect(id).toBeTruthy()
+    db.saveStorage()
+    const reopened = new ArtCharDatabase(1, storage)
+    expect(reopened.teamOptimizerCheckpoints.get(id)).toMatchObject(region)
+    expect(reopened.teamOptimizerCheckpoints.get(oldId)).toMatchObject(
+      checkpoint()
+    )
+    const imported = new ArtCharDatabase(1, createTestSandboxStorage())
+    imported.importGOOD(reopened.exportGOOD(), false, false, false)
+    expect(imported.teamOptimizerCheckpoints.get(id)).toMatchObject(region)
+    expect(
+      imported.teamOptimizerCheckpoints.set(id, { status: 'exhausted' })
+    ).toBe(false)
+  })
+
   it('creates distinct runs, updates, reconstructs, saves, and round-trips GOOD', () => {
     const storage = createTestSandboxStorage()
     const db = new ArtCharDatabase(1, storage)
@@ -175,9 +224,10 @@ describe('TeamOptimizerCheckpointDataManager', () => {
     expect(imported.teamOptimizerCheckpoints.get(id)).toMatchObject({
       elapsedMs: 0,
     })
-    expect(
-      imported.teamOptimizerCheckpoints.get(id)?.firstImprovementMs
-    ).toBeUndefined()
+    const restored = imported.teamOptimizerCheckpoints.get(id)
+    if (restored?.version !== 1)
+      throw new Error('Unexpected checkpoint version')
+    expect(restored.firstImprovementMs).toBeUndefined()
   })
 
   it('preserves malformed and unknown storage and never reuses or overwrites their IDs', () => {
@@ -272,6 +322,11 @@ describe('TeamOptimizerCheckpointDataManager', () => {
     const db = new ArtCharDatabase(1, createTestSandboxStorage())
     const id = db.teamOptimizerCheckpoints.new(checkpoint())!
     const good = db.exportGOOD()
+    const excessive = {
+      ...checkpoint(),
+      id: 'teamOptimizerCheckpoint_4',
+      rawInventory: [],
+    }
     good.teamOptimizerCheckpoints = [
       { id, objective: 99 } as TeamOptimizerCheckpoint & { id: string },
       {
@@ -279,11 +334,7 @@ describe('TeamOptimizerCheckpointDataManager', () => {
         id: 'teamOptimizerCheckpoint_3',
         objective: Number.POSITIVE_INFINITY,
       },
-      {
-        ...checkpoint(),
-        id: 'teamOptimizerCheckpoint_4',
-        rawInventory: [],
-      } as TeamOptimizerCheckpoint & { id: string },
+      excessive,
       {
         ...checkpoint(),
         id: 'teamOptimizerCheckpoint_5',

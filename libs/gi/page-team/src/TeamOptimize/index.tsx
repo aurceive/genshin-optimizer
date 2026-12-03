@@ -15,6 +15,7 @@ import {
 import { Box, Button, Grid } from '@mui/material'
 import { useCallback, useMemo, useState } from 'react'
 import { OptCharacterCard } from '../CharacterDisplay/Tabs/TabOptimize/Components/OptCharacterCard'
+import ConstructiveTeamOptimizer from './ConstructiveTeamOptimizer'
 import ExperimentalTeamOptimizer from './ExperimentalTeamOptimizer'
 
 export default function TeamOptimize({ teamId }: { teamId: string }) {
@@ -68,6 +69,7 @@ export default function TeamOptimize({ teamId }: { teamId: string }) {
 
   return (
     <>
+      <ConstructiveTeamOptimizer key={teamId} teamId={teamId} />
       <ExperimentalTeamOptimizer key={teamId} teamId={teamId} />
       <Box sx={{ display: 'flex', flexDirection: 'column', p: 1 }}>
         <OptTeamCard teamId={teamId} teamData={teamData} />

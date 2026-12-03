@@ -97,16 +97,6 @@ export function createTeamCandidateEvaluator(
       ) as Record<ArtifactSlotKey, ICachedArtifact[]>,
     ])
   )
-  const initial: TeamAssignment = Object.fromEntries(
-    internalMembers.map(({ teamCharId, loadout }) => {
-      const selected = database.teams.getLoadoutArtifactIds(loadout)
-      return [
-        teamCharId,
-        allArtifactSlotKeys.map((slot) => selected[slot] ?? ''),
-      ]
-    })
-  )
-
   function check(assignment: TeamAssignment): string[] {
     if (
       !assignment ||
@@ -238,5 +228,27 @@ export function createTeamCandidateEvaluator(
       ),
     }
   }
-  return { members, domains, initial, check, evaluate }
+  return {
+    members,
+    domains,
+    setExclusions: Object.fromEntries(
+      internalMembers.map(({ teamCharId, config }) => [
+        teamCharId,
+        config.artSetExclusion,
+      ])
+    ),
+    get initial(): TeamAssignment {
+      return Object.fromEntries(
+        internalMembers.map(({ teamCharId, loadout }) => {
+          const selected = database.teams.getLoadoutArtifactIds(loadout)
+          return [
+            teamCharId,
+            allArtifactSlotKeys.map((slot) => selected[slot] ?? ''),
+          ]
+        })
+      )
+    },
+    check,
+    evaluate,
+  }
 }

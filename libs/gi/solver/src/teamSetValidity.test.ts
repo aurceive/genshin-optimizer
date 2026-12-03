@@ -1,6 +1,9 @@
 import type { ArtifactSetKey } from '@genshin-optimizer/gi/consts'
 import type { ArtSetExclusion } from '@genshin-optimizer/gi/db'
-import { isArtifactSetCombinationAllowed } from './teamSetValidity.js'
+import {
+  areArtifactSetDomainsPossible,
+  isArtifactSetCombinationAllowed,
+} from './teamSetValidity.js'
 
 const set = (...keys: ArtifactSetKey[]) => keys
 
@@ -19,6 +22,76 @@ describe('isArtifactSetCombinationAllowed', () => {
         { Instructor: [2] }
       )
     ).toBe(true)
+  })
+
+  describe('areArtifactSetDomainsPossible', () => {
+    test('never rejects a domain with an allowed completion', () => {
+      const choices: ArtifactSetKey[][] = [
+        ['Adventurer'],
+        ['Berserker'],
+        ['Instructor'],
+        ['Adventurer', 'Berserker'],
+        ['Berserker', 'Instructor'],
+      ]
+      const exclusions: ArtSetExclusion[] = [
+        {},
+        { Adventurer: [2] },
+        { Adventurer: [2, 4], rainbow: [2, 4] },
+        { Berserker: [4], rainbow: [2] },
+      ]
+      for (const exclusion of exclusions)
+        for (let code = 0; code < choices.length ** 5; code++) {
+          let digits = code
+          const domains = Array.from({ length: 5 }, () => {
+            const domain = choices[digits % choices.length]
+            digits = Math.floor(digits / choices.length)
+            return domain
+          })
+          let completions: ArtifactSetKey[][] = [[]]
+          for (const domain of domains)
+            completions = completions.flatMap((prefix) =>
+              domain.map((value) => [...prefix, value])
+            )
+          if (
+            completions.some((completion) =>
+              isArtifactSetCombinationAllowed(completion, exclusion)
+            )
+          )
+            expect(
+              areArtifactSetDomainsPossible(
+                domains.map((domain) => new Set(domain)),
+                exclusion
+              )
+            ).toBe(true)
+        }
+    })
+
+    test('rejects impossible counts and fully determined invalid rainbow', () => {
+      expect(
+        areArtifactSetDomainsPossible(
+          [
+            set('Adventurer'),
+            set('Adventurer'),
+            set('Berserker'),
+            set('Instructor'),
+            set('Scholar'),
+          ].map((domain) => new Set(domain)),
+          { Adventurer: [2, 4] }
+        )
+      ).toBe(false)
+      expect(
+        areArtifactSetDomainsPossible(
+          [
+            set('Adventurer'),
+            set('Adventurer'),
+            set('Berserker'),
+            set('Instructor'),
+            set('Scholar'),
+          ].map((domain) => new Set(domain)),
+          { rainbow: [2] }
+        )
+      ).toBe(false)
+    })
   })
 
   test('applies the excluded 4-piece count', () => {

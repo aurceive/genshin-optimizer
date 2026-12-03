@@ -25,3 +25,33 @@ export function isArtifactSetCombinationAllowed(
 
   return true
 }
+
+/** Conservative feasibility check for the set choices of five artifact slots. */
+export function areArtifactSetDomainsPossible(
+  domains: readonly ReadonlySet<ArtifactSetKey>[],
+  exclusion?: ArtSetExclusion
+): boolean {
+  if (domains.length !== 5 || domains.some((domain) => domain.size === 0))
+    return false
+  for (const [set, excluded] of Object.entries(exclusion ?? {})) {
+    if (set === 'rainbow') continue
+    const minimum = domains.filter(
+      (domain) => domain.size === 1 && domain.has(set as ArtifactSetKey)
+    ).length
+    const maximum = domains.filter((domain) =>
+      domain.has(set as ArtifactSetKey)
+    ).length
+    if (
+      ![...exclusionToAllowed(excluded)].some(
+        (count) => count >= minimum && count <= maximum
+      )
+    )
+      return false
+  }
+  if (domains.every((domain) => domain.size === 1))
+    return isArtifactSetCombinationAllowed(
+      domains.map((domain) => [...domain][0]),
+      exclusion
+    )
+  return true
+}

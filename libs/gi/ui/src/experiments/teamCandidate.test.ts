@@ -4,6 +4,7 @@ import { allArtifactSlotKeys } from '@genshin-optimizer/gi/consts'
 import { ArtCharDatabase } from '@genshin-optimizer/gi/db'
 import { getTeamDataCalc } from '../hooks/useTeamData'
 import { createTeamCandidateEvaluator } from './teamCandidate'
+import { runConstructiveTeamSearch } from './teamConstructiveSearch'
 
 function fixture() {
   const db = new ArtCharDatabase(1, new SandboxStorage({}))
@@ -76,6 +77,22 @@ function fixture() {
   const create = () => createTeamCandidateEvaluator(db, teamId, target, [])
   return { db, ids, teamId, target, create }
 }
+
+it('reports an empty constructive domain without requiring graph evaluation', async () => {
+  const { db, ids, teamId, target } = fixture()
+  db.optConfigs.set(db.teamChars.get(ids[0])!.optConfigId, {
+    mainStatKeys: { sands: ['eleMas'], goblet: [], circlet: [] },
+  })
+  const events = []
+  for await (const event of runConstructiveTeamSearch(db, teamId, target, [], {
+    maxRegions: 1,
+    progressEvery: 1,
+  }))
+    events.push(event)
+  expect(events.at(-1)?.reason).toBe('exhausted')
+  expect(events.at(-1)?.state.best).toBeUndefined()
+  expect(events.at(-1)?.state.counts.incompatible).toBe(1)
+})
 
 it('checks member shape, slots, existence, uniqueness and rejects invalid evaluation', () => {
   const { ids, create } = fixture()

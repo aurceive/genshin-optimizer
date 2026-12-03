@@ -1,4 +1,5 @@
 import { allArtifactSlotKeys } from '@genshin-optimizer/gi/consts'
+import type { TeamOptimizerCheckpoint } from '@genshin-optimizer/gi/db'
 import { useDatabase, useTeam } from '@genshin-optimizer/gi/db-ui'
 import type { TeamOptimizerEvent } from '@genshin-optimizer/gi/ui'
 import {
@@ -63,7 +64,10 @@ export default function ExperimentalTeamOptimizer({
     }
   }, [])
   const saved = database.teamOptimizerCheckpoints.entries
-    .filter(([, run]) => run.teamId === teamId)
+    .filter(
+      (entry): entry is [string, TeamOptimizerCheckpoint] =>
+        entry[1].teamId === teamId && entry[1].version === 1
+    )
     .sort((a, b) => b[1].timestamp - a[1].timestamp)[0]
   const latest = event
     ? {

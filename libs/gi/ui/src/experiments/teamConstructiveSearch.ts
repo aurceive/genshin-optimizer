@@ -1,0 +1,232 @@
+import { SandboxStorage } from '@genshin-optimizer/common/database'
+import { allArtifactSlotKeys } from '@genshin-optimizer/gi/consts'
+import { ArtCharDatabase } from '@genshin-optimizer/gi/db'
+import {
+  areArtifactSetDomainsPossible,
+  exclusionToAllowed,
+} from '@genshin-optimizer/gi/solver'
+import { createTeamCandidateEvaluator } from './teamCandidate'
+import {
+  artifactInputValues,
+  evaluateDependencyGraph,
+  extractTeamDependencyGraph,
+  type TeamGraphTarget,
+} from './teamDependencyGraph'
+import {
+  type RegionSearchOptions,
+  type RegionVariable,
+  searchTeamRegions,
+} from './teamRegionSearch'
+
+export async function* runConstructiveTeamSearch(
+  database: ArtCharDatabase,
+  teamId: string,
+  objective: TeamGraphTarget,
+  constraints: { target: TeamGraphTarget; minimum: number }[],
+  options: Pick<
+    RegionSearchOptions,
+    'maxRegions' | 'progressEvery' | 'signal' | 'resume'
+  >
+) {
+  const good = database.exportGOOD()
+  delete good.teamOptimizerCheckpoints
+  const snapshot = new ArtCharDatabase(database.dbIndex, new SandboxStorage({}))
+  const imported = snapshot.importGOOD(good, false, false, true)
+  if (
+    imported.characters.invalid.length ||
+    imported.weapons.invalid.length ||
+    imported.artifacts.invalid.length
+  )
+    throw new Error('Failed to construct a valid team search snapshot')
+  const evaluator = createTeamCandidateEvaluator(
+    snapshot,
+    teamId,
+    objective,
+    constraints
+  )
+  if (
+    evaluator.members.some(({ teamCharId }) =>
+      allArtifactSlotKeys.some(
+        (slot) => evaluator.domains[teamCharId][slot].length === 0
+      )
+    )
+  ) {
+    const variables = evaluator.members.flatMap(({ teamCharId }) =>
+      allArtifactSlotKeys.map((slot, index) => ({
+        member: teamCharId,
+        slot: index,
+        candidates: evaluator.domains[teamCharId][slot]
+          .map(({ id }) => id)
+          .sort(),
+      }))
+    )
+    yield* searchTeamRegions({
+      ...options,
+      variables,
+      context: JSON.stringify({
+        algorithm: 'empty-domain-v1',
+        objective,
+        constraints,
+        exclusions: evaluator.setExclusions,
+      }),
+      setsPossible: () => true,
+      verify: evaluator.evaluate,
+    })
+    return
+  }
+  const graph = extractTeamDependencyGraph(snapshot, teamId, [
+    objective,
+    ...constraints.map(({ target }) => target),
+  ])
+  const graphKeys = new Set(graph.dynamicKeys)
+  const variables: RegionVariable[] = []
+  const contributions: Record<string, number>[][] = []
+  const reference = Object.fromEntries(graph.dynamicKeys.map((key) => [key, 0]))
+  const setById = new Map<
+    string,
+    (typeof evaluator.domains)[string][(typeof allArtifactSlotKeys)[number]][number]['setKey']
+  >()
+  for (const { teamCharId } of evaluator.members) {
+    allArtifactSlotKeys.forEach((slot, index) => {
+      const artifacts = [...evaluator.domains[teamCharId][slot]].sort((a, b) =>
+        a.id.localeCompare(b.id)
+      )
+      const values = artifacts.map((art) => {
+        setById.set(art.id, art.setKey)
+        return Object.fromEntries(
+          Object.entries(artifactInputValues(teamCharId, [art])).filter(
+            ([key, value]) => graphKeys.has(key) && value !== 0
+          )
+        )
+      })
+      if (values[0])
+        for (const [key, value] of Object.entries(values[0]))
+          reference[key] += value
+      variables.push({
+        member: teamCharId,
+        slot: index,
+        candidates: artifacts.map((art) => art.id),
+        priority: constraints.some(
+          ({ target }) => target.teamCharId === teamCharId
+        )
+          ? 2
+          : Object.keys(evaluator.setExclusions[teamCharId] ?? {}).length
+            ? 1
+            : 0,
+      })
+      contributions.push(values)
+    })
+  }
+
+  // The reference is constructed from domain entries, not equipped builds.
+  // Its scores only order choices; they are not bounds or feasibility checks.
+  variables.forEach((variable, i) => {
+    const baseline = contributions[i][0] ?? {}
+    const ranked = variable.candidates.map((id, j) => {
+      const inputs = { ...reference }
+      for (const [key, value] of Object.entries(baseline)) inputs[key] -= value
+      for (const [key, value] of Object.entries(contributions[i][j]))
+        inputs[key] += value
+      const result = evaluateDependencyGraph(graph, inputs)
+      const deficit = constraints.reduce(
+        (sum, { minimum }, k) =>
+          sum +
+          Math.max(0, minimum - result[k + 1]) / Math.max(1, Math.abs(minimum)),
+        0
+      )
+      return { id, deficit, objective: result[0] }
+    })
+    ranked.sort(
+      (a, b) =>
+        a.deficit - b.deficit ||
+        b.objective - a.objective ||
+        a.id.localeCompare(b.id)
+    )
+    variable.candidates = ranked.map(({ id }) => id)
+  })
+
+  for (const { teamCharId } of evaluator.members) {
+    const exclusion = evaluator.setExclusions[teamCharId]
+    const rainbow = exclusionToAllowed(exclusion?.rainbow)
+    if (rainbow.has(3) || rainbow.has(5)) continue
+    const memberVariables = variables.filter((v) => v.member === teamCharId)
+    const ranks = new Map<string, number[]>()
+    for (const variable of memberVariables) {
+      const seen = new Set<string>()
+      variable.candidates.forEach((id, rank) => {
+        const set = setById.get(id)!
+        if (seen.has(set)) return
+        seen.add(set)
+        const indices = ranks.get(set) ?? []
+        indices.push(rank)
+        ranks.set(set, indices)
+      })
+    }
+    const preferred = [...ranks]
+      .filter(
+        ([set, indices]) =>
+          indices.length >= 4 &&
+          exclusionToAllowed(exclusion?.[set as keyof typeof exclusion]).has(4)
+      )
+      .map(([set, indices]) => ({
+        set,
+        rank: indices
+          .sort((a, b) => a - b)
+          .slice(0, 4)
+          .reduce((a, b) => a + b, 0),
+      }))
+      .sort((a, b) => a.rank - b.rank || a.set.localeCompare(b.set))[0]?.set
+    if (preferred)
+      for (const variable of memberVariables)
+        variable.candidates = [...variable.candidates].sort(
+          (a, b) =>
+            Number(setById.get(b) === preferred) -
+            Number(setById.get(a) === preferred)
+        )
+  }
+
+  function setsPossible(domains: readonly (readonly string[])[]): boolean {
+    return evaluator.members.every(({ teamCharId }, memberIndex) => {
+      const sets = allArtifactSlotKeys.map((_, slot) => {
+        const domain = domains[memberIndex * allArtifactSlotKeys.length + slot]
+        return new Set(
+          domain.map((id) => {
+            const key = setById.get(id)
+            if (!key) throw new Error(`Unknown artifact ${id}`)
+            return key
+          })
+        )
+      })
+      const exclusion = evaluator.setExclusions[teamCharId]
+      return areArtifactSetDomainsPossible(sets, exclusion)
+    })
+  }
+  if (!globalThis.crypto?.subtle)
+    throw new Error('Web Crypto is required to identify the search input')
+  const identity = JSON.stringify({
+    algorithm: 'constructive-regions-v1',
+    graph,
+    constraints,
+    exclusions: evaluator.setExclusions,
+    contributions,
+    weaponIds: snapshot.teams
+      .get(teamId)!
+      .loadoutData.map((loadout) =>
+        loadout ? snapshot.teams.getLoadoutWeaponId(loadout) : undefined
+      ),
+  })
+  const hash = await globalThis.crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(identity)
+  )
+  const context = Array.from(new Uint8Array(hash))
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('')
+  yield* searchTeamRegions({
+    ...options,
+    variables,
+    context,
+    setsPossible,
+    verify: evaluator.evaluate,
+  })
+}
