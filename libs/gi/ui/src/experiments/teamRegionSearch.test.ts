@@ -63,6 +63,27 @@ describe('constructive region search', () => {
     expect(metrics.frontierRegions).toBe(2)
   })
 
+  it('reports newly verified candidates without allowing observers to alter the result', async () => {
+    let observed = 0
+    const events = await run({
+      variables: [{ member: 'a', slot: 0, candidates: ['x'] }],
+      setsPossible: () => true,
+      verify: () => ({ objective: 4, constraints: [2], feasible: true }),
+      onVerified: (assignment, evaluation) => {
+        observed++
+        assignment.a[0] = 'changed'
+        evaluation.constraints[0] = 0
+      },
+      maxRegions: 1,
+      progressEvery: 1,
+    })
+    expect(observed).toBe(1)
+    expect(events.at(-1)?.state.best).toEqual({
+      assignment: { a: ['x'] },
+      evaluation: { objective: 4, constraints: [2], feasible: true },
+    })
+  })
+
   it('preserves member IDs that collide with object prototypes', async () => {
     let verified = 0
     const member = '__proto__'
@@ -261,6 +282,162 @@ describe('constructive region search', () => {
       'b2:a1',
       'b2:b1',
     ])
+  })
+
+  it('explores a context-selected middle branch without losing either side', async () => {
+    const visited: string[] = []
+    const options: RegionSearchOptions = {
+      variables: [
+        { member: 'a', slot: 0, candidates: ['a', 'b', 'c'] },
+        { member: 'b', slot: 0, candidates: ['a', 'b', 'c'] },
+      ],
+      setsPossible: () => true,
+      propagateAllDifferent: true,
+      selectCandidate: (domains, variable) =>
+        domains[variable].includes('b') ? 'b' : domains[variable][0],
+      verify: ({ a, b }) => {
+        visited.push(`${a[0]}${b[0]}`)
+        return { objective: 1, constraints: [], feasible: false }
+      },
+      maxRegions: 1,
+      progressEvery: 1,
+    }
+    let events = await run(options)
+    while (events.at(-1)?.reason === 'budget')
+      events = await run({ ...options, resume: events.at(-1)!.state })
+    expect(visited.sort()).toEqual(['ab', 'ac', 'ba', 'bc', 'ca', 'cb'])
+  })
+
+  it('rejects a branch selector that returns a candidate outside the domain', async () => {
+    await expect(
+      run({
+        variables,
+        setsPossible: () => true,
+        selectCandidate: () => 'missing',
+        verify: () => ({ objective: 1, constraints: [], feasible: true }),
+        maxRegions: 1,
+        progressEvery: 1,
+      })
+    ).rejects.toThrow('Branch selector returned an invalid candidate')
+  })
+
+  it('preserves disjoint groups when the selected item is inside a group', async () => {
+    const visited: string[] = []
+    const events = await run({
+      variables: [
+        {
+          member: 'a',
+          slot: 0,
+          candidates: ['a1', 'a2', 'b1', 'b2'],
+          groups: ['A', 'A', 'B', 'B'],
+        },
+      ],
+      setsPossible: () => true,
+      trackCartesian: true,
+      selectCandidate: (domains) =>
+        domains[0].includes('b2') ? 'b2' : domains[0][0],
+      verify: ({ a }) => {
+        visited.push(a[0])
+        return { objective: 1, constraints: [], feasible: false }
+      },
+      maxRegions: 100,
+      progressEvery: 100,
+    })
+    expect(visited.sort()).toEqual(['a1', 'a2', 'b1', 'b2'])
+    expect(events.at(-1)?.state.accounting).toEqual({
+      total: '4',
+      checked: '4',
+      excluded: '0',
+      remaining: '0',
+    })
+  })
+
+  it('accounts for disjoint Cartesian points across rejection and resume', async () => {
+    const options: RegionSearchOptions = {
+      variables: [
+        { member: 'a', slot: 0, candidates: ['x', 'y'] },
+        { member: 'b', slot: 0, candidates: ['x', 'y'] },
+      ],
+      setsPossible: () => true,
+      propagateAllDifferent: true,
+      trackCartesian: true,
+      selectCandidate: (domains, i) => domains[i][domains[i].length - 1],
+      verify: () => ({ objective: 1, constraints: [], feasible: false }),
+      maxRegions: 1,
+      progressEvery: 1,
+    }
+    let events = await run(options)
+    while (true) {
+      const event = events.at(-1)!
+      const accounting = event.state.accounting!
+      expect(
+        BigInt(accounting.checked) +
+          BigInt(accounting.excluded) +
+          BigInt(accounting.remaining)
+      ).toBe(BigInt(accounting.total))
+      expect(accounting.total).toBe('4')
+      if (event.reason !== 'budget') break
+      events = await run({ ...options, resume: event.state })
+    }
+    expect(events.at(-1)?.state.accounting).toEqual({
+      total: '4',
+      checked: '2',
+      excluded: '2',
+      remaining: '0',
+    })
+  })
+
+  it('refuses inconsistent restored accounting rather than inventing history', async () => {
+    const options: RegionSearchOptions = {
+      variables: [{ member: 'a', slot: 0, candidates: ['x', 'y'] }],
+      setsPossible: () => true,
+      trackCartesian: true,
+      selectCandidate: (domains, i) => domains[i][0],
+      verify: () => ({ objective: 1, constraints: [], feasible: false }),
+      maxRegions: 1,
+      progressEvery: 1,
+    }
+    const state = (await run(options)).at(-1)!.state
+    state.accounting!.remaining = '0'
+    await expect(run({ ...options, resume: state })).rejects.toThrow(
+      'Invalid Cartesian accounting'
+    )
+  })
+
+  it('rejects overlapping restored regions even when their volumes add up', async () => {
+    const options: RegionSearchOptions = {
+      variables: [{ member: 'a', slot: 0, candidates: ['x', 'y'] }],
+      setsPossible: () => true,
+      trackCartesian: true,
+      verify: () => ({ objective: 1, constraints: [], feasible: false }),
+      maxRegions: 1,
+      progressEvery: 1,
+    }
+    const state = (await run(options)).at(-1)!.state
+    state.frontier[1] = state.frontier[0].map(([start, end]) => [start, end])
+    await expect(run({ ...options, resume: state })).rejects.toThrow(
+      'Overlapping Cartesian frontier'
+    )
+  })
+
+  it('accounts for an empty Cartesian domain', async () => {
+    const events = await run({
+      variables: [{ member: 'a', slot: 0, candidates: [] }],
+      setsPossible: () => true,
+      trackCartesian: true,
+      verify: () => {
+        throw new Error('Empty space must not be verified')
+      },
+      maxRegions: 1,
+      progressEvery: 1,
+    })
+    expect(events.at(-1)?.reason).toBe('exhausted')
+    expect(events.at(-1)?.state.accounting).toEqual({
+      total: '0',
+      checked: '0',
+      excluded: '0',
+      remaining: '0',
+    })
   })
 
   it('discards only choices rejected by sound propagation', async () => {

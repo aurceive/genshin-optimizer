@@ -123,6 +123,52 @@ describe('TeamOptimizerCheckpointDataManager', () => {
     ).toBeUndefined()
   })
 
+  it('stores the adaptive strategy separately from old checkpoints', () => {
+    const db = new ArtCharDatabase(1, createTestSandboxStorage())
+    const region: TeamRegionCheckpoint = {
+      version: 4,
+      algorithm: 'constructive-regions-v3',
+      teamId: 'team_1',
+      config: { objective: checkpoint().config.objective, constraints: [] },
+      state: {
+        domains: 'domain-identity',
+        frontier: [[[0, 3]]],
+        counts: {
+          regions: 0,
+          incompatible: 0,
+          setRejected: 0,
+          verified: 0,
+          infeasible: 0,
+          maxFixed: 0,
+        },
+        accounting: { total: '3', checked: '0', excluded: '0', remaining: '3' },
+      },
+      elapsedMs: 1,
+      timestamp: 123,
+      status: 'budget',
+    }
+    const id = db.teamOptimizerCheckpoints.new(region)
+    expect(id).toBeDefined()
+    expect(db.teamOptimizerCheckpoints.get(id!)).toMatchObject(region)
+    expect(
+      db.teamOptimizerCheckpoints.new({ ...region, version: 3 })
+    ).toBeUndefined()
+    expect(
+      db.teamOptimizerCheckpoints.new({
+        ...region,
+        state: {
+          ...region.state,
+          accounting: {
+            total: '3',
+            checked: '0',
+            excluded: '1',
+            remaining: '3',
+          },
+        },
+      })
+    ).toBeUndefined()
+  })
+
   it('creates distinct runs, updates, reconstructs, saves, and round-trips GOOD', () => {
     const storage = createTestSandboxStorage()
     const db = new ArtCharDatabase(1, storage)

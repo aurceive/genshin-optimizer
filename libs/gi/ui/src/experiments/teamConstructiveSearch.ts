@@ -26,8 +26,18 @@ export async function* runConstructiveTeamSearch(
   constraints: { target: TeamGraphTarget; minimum: number }[],
   options: Pick<
     RegionSearchOptions,
-    'maxRegions' | 'progressEvery' | 'signal' | 'resume' | 'metrics'
-  > & { algorithm?: 'constructive-regions-v1' | 'constructive-regions-v2' }
+    | 'maxRegions'
+    | 'progressEvery'
+    | 'signal'
+    | 'resume'
+    | 'metrics'
+    | 'onVerified'
+  > & {
+    algorithm?:
+      | 'constructive-regions-v1'
+      | 'constructive-regions-v2'
+      | 'constructive-regions-v3'
+  }
 ) {
   const preparationStarted = options.metrics ? performance.now() : 0
   const algorithm = options.algorithm ?? 'constructive-regions-v2'
@@ -76,6 +86,7 @@ export async function* runConstructiveTeamSearch(
       }),
       setsPossible: () => true,
       verify: evaluator.evaluate,
+      trackCartesian: algorithm === 'constructive-regions-v3',
     })
     return
   }
@@ -190,7 +201,7 @@ export async function* runConstructiveTeamSearch(
         )
   }
 
-  if (algorithm === 'constructive-regions-v2') {
+  if (algorithm !== 'constructive-regions-v1') {
     for (const variable of variables) {
       const groups = new Map<string, string[]>()
       for (const id of variable.candidates) {
@@ -209,6 +220,48 @@ export async function* runConstructiveTeamSearch(
     const key = setById.get(id)
     if (!key) throw new Error(`Unknown artifact ${id}`)
     return key
+  }
+  const contributionsById = contributions.map((values, i) => {
+    const original = [
+      ...evaluator.domains[variables[i].member][
+        allArtifactSlotKeys[variables[i].slot]
+      ],
+    ].sort((a, b) => a.id.localeCompare(b.id))
+    return new Map(original.map((artifact, j) => [artifact.id, values[j]]))
+  })
+  function selectCandidate(domains: readonly (readonly string[])[], i: number) {
+    const inputs = Object.fromEntries(graph.dynamicKeys.map((key) => [key, 0]))
+    domains.forEach((domain, j) => {
+      const values = contributionsById[j].get(domain[0])
+      if (!values) throw new Error('Missing candidate contribution')
+      for (const [key, value] of Object.entries(values)) inputs[key] += value
+    })
+    const original = contributionsById[i].get(domains[i][0])
+    if (!original) throw new Error('Missing candidate contribution')
+    let best: { id: string; deficit: number; objective: number } | undefined
+    for (const id of domains[i]) {
+      const values = contributionsById[i].get(id)
+      if (!values) throw new Error('Missing candidate contribution')
+      const adjusted = { ...inputs }
+      for (const [key, value] of Object.entries(original))
+        adjusted[key] -= value
+      for (const [key, value] of Object.entries(values)) adjusted[key] += value
+      const result = evaluateDependencyGraph(graph, adjusted)
+      const deficit = constraints.reduce(
+        (sum, { minimum }, k) =>
+          sum +
+          Math.max(0, minimum - result[k + 1]) / Math.max(1, Math.abs(minimum)),
+        0
+      )
+      if (
+        !best ||
+        deficit < best.deficit ||
+        (deficit === best.deficit && result[0] > best.objective)
+      )
+        best = { id, deficit, objective: result[0] }
+    }
+    if (!best) throw new Error('Cannot select from an empty domain')
+    return best.id
   }
   function setsPossible(domains: readonly (readonly string[])[]): boolean {
     return evaluator.members.every(({ teamCharId }, memberIndex) => {
@@ -275,8 +328,15 @@ export async function* runConstructiveTeamSearch(
     variables,
     context,
     setsPossible,
-    ...(algorithm === 'constructive-regions-v2'
+    ...(algorithm !== 'constructive-regions-v1'
       ? { propagateAllDifferent: true, propagateSets }
+      : {}),
+    ...(algorithm === 'constructive-regions-v3'
+      ? {
+          adaptiveVariableOrdering: true,
+          selectCandidate,
+          trackCartesian: true,
+        }
       : {}),
     verify: evaluator.evaluate,
   })

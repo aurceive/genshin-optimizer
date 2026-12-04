@@ -123,6 +123,15 @@ const regionStateSchema = z
         groupSplits: count.optional(),
       })
       .strict(),
+    accounting: z
+      .object({
+        total: z.string().regex(/^(0|[1-9]\d*)$/),
+        checked: z.string().regex(/^(0|[1-9]\d*)$/),
+        excluded: z.string().regex(/^(0|[1-9]\d*)$/),
+        remaining: z.string().regex(/^(0|[1-9]\d*)$/),
+      })
+      .strict()
+      .optional(),
     best: z
       .object({
         assignment: z.record(
@@ -143,9 +152,13 @@ const regionStateSchema = z
   .strict()
 
 const regionFields = {
-  version: z.union([z.literal(2), z.literal(3)]),
+  version: z.union([z.literal(2), z.literal(3), z.literal(4)]),
   teamId: nonempty,
-  algorithm: z.enum(['constructive-regions-v1', 'constructive-regions-v2']),
+  algorithm: z.enum([
+    'constructive-regions-v1',
+    'constructive-regions-v2',
+    'constructive-regions-v3',
+  ]),
   config: z
     .object({
       objective: targetSchema,
@@ -181,9 +194,22 @@ const regionCheckpointSchema = z
   .refine(({ config, state, status, version, algorithm }) => {
     if (
       (version === 2 && algorithm !== 'constructive-regions-v1') ||
-      (version === 3 && algorithm !== 'constructive-regions-v2')
+      (version === 3 && algorithm !== 'constructive-regions-v2') ||
+      (version === 4 && algorithm !== 'constructive-regions-v3')
     )
       return false
+    if ((version === 4) !== !!state.accounting) return false
+    if (state.accounting) {
+      const { total, checked, excluded, remaining } = state.accounting
+      if (
+        ![total, checked, excluded, remaining].every((value) =>
+          /^(0|[1-9]\d*)$/.test(value)
+        ) ||
+        BigInt(checked) !== BigInt(state.counts.verified) ||
+        BigInt(checked) + BigInt(excluded) + BigInt(remaining) !== BigInt(total)
+      )
+        return false
+    }
     if (status === 'exhausted' && state.frontier.length) return false
     if (!state.best) return true
     const assignments = Object.values(state.best.assignment)

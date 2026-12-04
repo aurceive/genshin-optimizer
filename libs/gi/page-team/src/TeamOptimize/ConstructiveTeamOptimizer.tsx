@@ -47,6 +47,9 @@ export default function ConstructiveTeamOptimizer({
   const [constraint, setConstraint] = useState('')
   const [minimum, setMinimum] = useState('')
   const [budget, setBudget] = useState('2000')
+  const [algorithm, setAlgorithm] = useState<TeamRegionCheckpoint['algorithm']>(
+    'constructive-regions-v2'
+  )
   const [event, setEvent] = useState<RegionSearchEvent & { runId: string }>()
   const [selectedRunId, setSelectedRunId] = useState('')
   const [error, setError] = useState('')
@@ -64,12 +67,20 @@ export default function ConstructiveTeamOptimizer({
     .filter(
       (entry): entry is [string, TeamRegionCheckpoint] =>
         entry[1].teamId === teamId &&
-        (entry[1].version === 2 || entry[1].version === 3)
+        (entry[1].version === 2 ||
+          entry[1].version === 3 ||
+          entry[1].version === 4)
     )
     .sort((a, b) => b[1].timestamp - a[1].timestamp)
   const saved = savedRuns.find(([id]) => id === selectedRunId) ?? savedRuns[0]
   const state = event?.state ?? (running ? undefined : saved?.[1].state)
   const status = running ? 'running' : (event?.reason ?? saved?.[1].status)
+  const accounting = state?.accounting
+  const total = accounting ? BigInt(accounting.total) : BigInt(0)
+  const basisPoints =
+    accounting && total > BigInt(0)
+      ? ((total - BigInt(accounting.remaining)) * BigInt(10000)) / total
+      : undefined
 
   async function run(resume: boolean) {
     const savedRun = resume ? saved : undefined
@@ -111,6 +122,7 @@ export default function ConstructiveTeamOptimizer({
           progressEvery: 100,
           signal: controller.signal,
           resumeId: savedRun?.[0],
+          ...(!savedRun && { algorithm }),
         }
       )) {
         if (mounted.current) {
@@ -177,6 +189,27 @@ export default function ConstructiveTeamOptimizer({
         disabled={running}
         type="number"
       />
+      <TextField
+        select
+        label={t('constructiveTeamOptimizer.algorithm')}
+        value={algorithm}
+        disabled={running}
+        onChange={(e) => {
+          const value = e.target.value
+          if (
+            value === 'constructive-regions-v2' ||
+            value === 'constructive-regions-v3'
+          )
+            setAlgorithm(value)
+        }}
+      >
+        <MenuItem value="constructive-regions-v2">
+          {t('constructiveTeamOptimizer.algorithmV2')}
+        </MenuItem>
+        <MenuItem value="constructive-regions-v3">
+          {t('constructiveTeamOptimizer.algorithmV3')}
+        </MenuItem>
+      </TextField>
       {savedRuns.length > 1 && (
         <TextField
           select
@@ -223,6 +256,22 @@ export default function ConstructiveTeamOptimizer({
             {t('teamOptimizer.verified')}: {state.counts.verified};{' '}
             {t('teamOptimizer.infeasible')}: {state.counts.infeasible}
           </Typography>
+          {state.accounting && (
+            <Typography>
+              {t('constructiveTeamOptimizer.cartesianNotice')}{' '}
+              {basisPoints !== undefined &&
+                `${basisPoints / BigInt(100)}.${(basisPoints % BigInt(100))
+                  .toString()
+                  .padStart(2, '0')}% - `}
+              {t('constructiveTeamOptimizer.checked')}:{' '}
+              {state.accounting.checked};{' '}
+              {t('constructiveTeamOptimizer.excluded')}:{' '}
+              {state.accounting.excluded};{' '}
+              {t('constructiveTeamOptimizer.remaining')}:{' '}
+              {state.accounting.remaining};{' '}
+              {t('constructiveTeamOptimizer.total')}: {state.accounting.total}
+            </Typography>
+          )}
           {!state.best && (
             <Typography>{t('constructiveTeamOptimizer.noSolution')}</Typography>
           )}

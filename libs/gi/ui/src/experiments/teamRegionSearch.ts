@@ -25,6 +25,12 @@ export type RegionSearchState = {
   domains: string
   frontier: SearchRegion[]
   counts: RegionSearchCounts
+  accounting?: {
+    total: string
+    checked: string
+    excluded: string
+    remaining: string
+  }
   best?: { assignment: SearchAssignment; evaluation: SearchEvaluation }
 }
 
@@ -69,7 +75,18 @@ export type RegionSearchOptions = {
     domains: readonly (readonly string[])[]
   ) => readonly (readonly string[])[] | undefined
   propagateAllDifferent?: boolean
+  adaptiveVariableOrdering?: boolean
+  trackCartesian?: boolean
+  /** Orders branches only; it must return an item in the selected domain. */
+  selectCandidate?: (
+    domains: readonly (readonly string[])[],
+    variable: number
+  ) => string
   metrics?: RegionSearchMetrics
+  onVerified?: (
+    assignment: SearchAssignment,
+    evaluation: SearchEvaluation
+  ) => void
   verify: (assignment: SearchAssignment) => SearchEvaluation
   maxRegions: number
   progressEvery: number
@@ -84,6 +101,7 @@ function copyState(state: RegionSearchState): RegionSearchState {
       region.map(([start, end]) => [start, end])
     ),
     counts: { ...state.counts },
+    ...(state.accounting && { accounting: { ...state.accounting } }),
     best: state.best && {
       assignment: Object.fromEntries(
         Object.entries(state.best.assignment).map(([id, arts]) => [
@@ -153,9 +171,49 @@ export async function* searchTeamRegions(
             ? { matchingPrunedItems: 0, setPrunedItems: 0, groupSplits: 0 }
             : {}),
         },
+        ...(options.trackCartesian && {
+          accounting: {
+            total: space.total.toString(),
+            checked: '0',
+            excluded: '0',
+            remaining: space.total.toString(),
+          },
+        }),
       }
   if (state.domains !== domains) throw new Error('Search domains changed')
   for (const region of state.frontier) space.validateRegion(region)
+  if (options.trackCartesian) {
+    const accounting = state.accounting
+    if (
+      !accounting ||
+      Object.values(accounting).some(
+        (value) => !/^(0|[1-9]\d*)$/.test(value)
+      ) ||
+      BigInt(accounting.total) !== space.total ||
+      BigInt(accounting.checked) !== BigInt(state.counts.verified) ||
+      BigInt(accounting.checked) +
+        BigInt(accounting.excluded) +
+        BigInt(accounting.remaining) !==
+        space.total ||
+      state.frontier.reduce(
+        (sum, region) => sum + space.regionSize(region),
+        BigInt(0)
+      ) !== BigInt(accounting.remaining)
+    )
+      throw new Error('Invalid Cartesian accounting')
+    if (options.resume)
+      for (let i = 0; i < state.frontier.length; i++)
+        for (let j = i + 1; j < state.frontier.length; j++)
+          if (space.regionsOverlap(state.frontier[i], state.frontier[j]))
+            throw new Error('Overlapping Cartesian frontier')
+  } else if (state.accounting)
+    throw new Error('Unexpected Cartesian accounting')
+  function closeRegion(kind: 'checked' | 'excluded', size: bigint) {
+    const accounting = state.accounting
+    if (!accounting) return
+    accounting[kind] = (BigInt(accounting[kind]) + size).toString()
+    accounting.remaining = (BigInt(accounting.remaining) - size).toString()
+  }
   function recordFrontierMaximum() {
     if (options.metrics)
       options.metrics.maxFrontierRegions = Math.max(
@@ -290,8 +348,18 @@ export async function* searchTeamRegions(
       if (available.every((domain, i) => domain.length === previousSizes[i]))
         break
     }
-    if (rejected) state.counts[rejected]++
-    else {
+    if (rejected) {
+      state.counts[rejected]++
+      closeRegion('excluded', space.regionSize(region))
+    } else {
+      const competition = options.adaptiveVariableOrdering
+        ? available.map((domain, i) => {
+            const shared = new Set(
+              available.flatMap((other, j) => (i === j ? [] : [...other]))
+            )
+            return domain.filter((id) => shared.has(id)).length
+          })
+        : undefined
       let choices = region
         .map(([start, end], i) => ({ i, size: end - start }))
         .filter(({ size }) => size > 1)
@@ -299,6 +367,7 @@ export async function* searchTeamRegions(
           (a, b) =>
             (variables[b.i].priority ?? 0) - (variables[a.i].priority ?? 0) ||
             available[a.i].length - available[b.i].length ||
+            (competition ? competition[b.i] - competition[a.i] : 0) ||
             a.i - b.i
         )
       const grouped = choices.filter(({ i }) => {
@@ -313,10 +382,19 @@ export async function* searchTeamRegions(
       if (choices.length) {
         const i = choices[0].i
         const [start, end] = region[i]
-        const choice =
-          options.propagateAllDifferent || options.propagateSets
-            ? indices[i].get(available[i][0])!
-            : start
+        let choice: number
+        if (options.selectCandidate) {
+          const candidate = options.selectCandidate(available, i)
+          const index = indices[i].get(candidate)
+          if (index === undefined || !available[i].includes(candidate))
+            throw new Error('Branch selector returned an invalid candidate')
+          choice = index
+        } else {
+          choice =
+            options.propagateAllDifferent || options.propagateSets
+              ? indices[i].get(available[i][0])!
+              : start
+        }
         let boundary = choice + 1
         if (grouped.length) {
           state.counts.groupSplits = (state.counts.groupSplits ?? 0) + 1
@@ -329,6 +407,14 @@ export async function* searchTeamRegions(
         const first = region.map((range) => [...range] as SearchRange)
         first[i] = [choice, boundary]
         if (boundary < end) state.frontier.push(remaining)
+        if (
+          (options.selectCandidate || options.trackCartesian) &&
+          start < choice
+        ) {
+          const earlier = region.map((range) => [...range] as SearchRange)
+          earlier[i] = [start, choice]
+          state.frontier.push(earlier)
+        }
         state.frontier.push(first)
         recordFrontierMaximum()
       } else {
@@ -347,6 +433,14 @@ export async function* searchTeamRegions(
         )
           throw new Error('Verifier returned a non-finite value')
         state.counts.verified++
+        closeRegion('checked', space.regionSize(region))
+        if (options.onVerified)
+          options.onVerified(
+            Object.fromEntries(
+              Object.entries(assignment).map(([id, arts]) => [id, [...arts]])
+            ),
+            { ...evaluation, constraints: [...evaluation.constraints] }
+          )
         if (!evaluation.feasible) state.counts.infeasible++
         else if (
           !state.best ||

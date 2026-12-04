@@ -4,7 +4,11 @@ import type {
 } from '@genshin-optimizer/gi/db'
 import { runConstructiveTeamSearch } from './teamConstructiveSearch'
 import type { TeamGraphTarget } from './teamDependencyGraph'
-import type { RegionSearchEvent, RegionSearchMetrics } from './teamRegionSearch'
+import type {
+  RegionSearchEvent,
+  RegionSearchMetrics,
+  RegionSearchOptions,
+} from './teamRegionSearch'
 
 export async function* runPersistedConstructiveTeamSearch(
   database: ArtCharDatabase,
@@ -17,23 +21,36 @@ export async function* runPersistedConstructiveTeamSearch(
     signal?: AbortSignal
     resumeId?: string
     metrics?: RegionSearchMetrics
+    onVerified?: RegionSearchOptions['onVerified']
+    algorithm?: TeamRegionCheckpoint['algorithm']
   }
 ): AsyncGenerator<RegionSearchEvent & { runId: string }> {
   const saved = options.resumeId
     ? database.teamOptimizerCheckpoints.get(options.resumeId)
     : undefined
-  if (options.resumeId && saved?.version !== 2 && saved?.version !== 3)
+  if (
+    options.resumeId &&
+    saved?.version !== 2 &&
+    saved?.version !== 3 &&
+    saved?.version !== 4
+  )
     throw new Error('Constructive search checkpoint not found')
   if (
     saved &&
-    ((saved.version !== 2 && saved.version !== 3) ||
+    ((saved.version !== 2 && saved.version !== 3 && saved.version !== 4) ||
       saved.teamId !== teamId ||
       JSON.stringify(saved.config) !==
-        JSON.stringify({ objective, constraints }))
+        JSON.stringify({ objective, constraints }) ||
+      (options.algorithm !== undefined &&
+        saved.algorithm !== options.algorithm))
   )
     throw new Error('Saved search does not match the requested settings')
   const previous =
-    saved?.version === 2 || saved?.version === 3 ? saved : undefined
+    saved?.version === 2 || saved?.version === 3 || saved?.version === 4
+      ? saved
+      : undefined
+  const algorithm =
+    previous?.algorithm ?? options.algorithm ?? 'constructive-regions-v2'
   const started = performance.now()
   let runId = options.resumeId
   let last: RegionSearchEvent['state'] | undefined = previous?.state
@@ -45,9 +62,15 @@ export async function* runPersistedConstructiveTeamSearch(
     failureMessage?: string
   ): string {
     const common = {
-      version: previous?.version ?? (3 as const),
+      version:
+        previous?.version ??
+        (algorithm === 'constructive-regions-v1'
+          ? 2
+          : algorithm === 'constructive-regions-v2'
+            ? 3
+            : 4),
       teamId,
-      algorithm: previous?.algorithm ?? ('constructive-regions-v2' as const),
+      algorithm,
       config: { objective, constraints },
       state,
       elapsedMs: (previous?.elapsedMs ?? 0) + performance.now() - started,
@@ -77,7 +100,7 @@ export async function* runPersistedConstructiveTeamSearch(
       {
         ...options,
         resume: previous?.state,
-        algorithm: previous?.algorithm ?? 'constructive-regions-v2',
+        algorithm,
       }
     )) {
       last = event.state
