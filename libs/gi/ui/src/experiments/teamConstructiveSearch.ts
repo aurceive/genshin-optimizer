@@ -18,6 +18,11 @@ import {
   type RegionVariable,
   searchTeamRegions,
 } from './teamRegionSearch'
+import {
+  inferRequiredFourPieceSet,
+  requiredFourPieceFrontier,
+  supportedRequiredFourPieceDomains,
+} from './teamTargetSetInference'
 
 export async function* runConstructiveTeamSearch(
   database: ArtCharDatabase,
@@ -37,6 +42,7 @@ export async function* runConstructiveTeamSearch(
       | 'constructive-regions-v1'
       | 'constructive-regions-v2'
       | 'constructive-regions-v3'
+      | 'constructive-regions-v4'
   }
 ) {
   const preparationStarted = options.metrics ? performance.now() : 0
@@ -86,7 +92,9 @@ export async function* runConstructiveTeamSearch(
       }),
       setsPossible: () => true,
       verify: evaluator.evaluate,
-      trackCartesian: algorithm === 'constructive-regions-v3',
+      trackCartesian:
+        algorithm === 'constructive-regions-v3' ||
+        algorithm === 'constructive-regions-v4',
     })
     return
   }
@@ -95,6 +103,25 @@ export async function* runConstructiveTeamSearch(
     ...constraints.map(({ target }) => target),
   ])
   const graphKeys = new Set(graph.dynamicKeys)
+  const requiredFour = evaluator.members.map(({ teamCharId }) =>
+    algorithm === 'constructive-regions-v4'
+      ? inferRequiredFourPieceSet(
+          allArtifactSlotKeys.map(
+            (slot) =>
+              new Set(
+                evaluator.domains[teamCharId][slot].map(({ setKey }) => setKey)
+              )
+          ),
+          evaluator.setExclusions[teamCharId]
+        )
+      : undefined
+  )
+  const requiredByMember = new Map(
+    evaluator.members.flatMap(({ teamCharId }, i) => {
+      const required = requiredFour[i]
+      return required ? [[teamCharId, required] as const] : []
+    })
+  )
   const variables: RegionVariable[] = []
   const contributions: Record<string, number>[][] = []
   const reference = Object.fromEntries(graph.dynamicKeys.map((key) => [key, 0]))
@@ -211,8 +238,16 @@ export async function* runConstructiveTeamSearch(
         group.push(id)
         groups.set(key, group)
       }
-      variable.candidates = [...groups.values()].flat()
-      variable.groups = [...groups].flatMap(([key, ids]) => ids.map(() => key))
+      const orderedGroups = [...groups]
+      const required = requiredByMember.get(variable.member)
+      if (required)
+        orderedGroups.sort(
+          ([a], [b]) => Number(b === required) - Number(a === required)
+        )
+      variable.candidates = orderedGroups.flatMap(([, ids]) => ids)
+      variable.groups = orderedGroups.flatMap(([key, ids]) =>
+        ids.map(() => key)
+      )
     }
   }
 
@@ -282,9 +317,15 @@ export async function* runConstructiveTeamSearch(
       const exclusion = evaluator.setExclusions[teamCharId]
       if (!exclusion || !Object.keys(exclusion).length) continue
       const offset = memberIndex * allArtifactSlotKeys.length
-      const sets = allArtifactSlotKeys.map(
+      let sets = allArtifactSlotKeys.map(
         (_, slot) => new Set(domains[offset + slot].map(setFor))
       )
+      const required = requiredFour[memberIndex]
+      if (required) {
+        const supported = supportedRequiredFourPieceDomains(sets, required)
+        if (!supported) return undefined
+        sets = supported
+      }
       const key = JSON.stringify(sets.map((domain) => [...domain].sort()))
       const cache = setCaches[memberIndex]
       if (!cache.has(key)) {
@@ -331,11 +372,20 @@ export async function* runConstructiveTeamSearch(
     ...(algorithm !== 'constructive-regions-v1'
       ? { propagateAllDifferent: true, propagateSets }
       : {}),
-    ...(algorithm === 'constructive-regions-v3'
+    ...(algorithm === 'constructive-regions-v3' ||
+    algorithm === 'constructive-regions-v4'
       ? {
           adaptiveVariableOrdering: true,
           selectCandidate,
           trackCartesian: true,
+        }
+      : {}),
+    ...(algorithm === 'constructive-regions-v4'
+      ? {
+          initialFrontier: requiredFourPieceFrontier(
+            variables,
+            requiredByMember
+          ),
         }
       : {}),
     verify: evaluator.evaluate,

@@ -152,12 +152,13 @@ const regionStateSchema = z
   .strict()
 
 const regionFields = {
-  version: z.union([z.literal(2), z.literal(3), z.literal(4)]),
+  version: z.union([z.literal(2), z.literal(3), z.literal(4), z.literal(5)]),
   teamId: nonempty,
   algorithm: z.enum([
     'constructive-regions-v1',
     'constructive-regions-v2',
     'constructive-regions-v3',
+    'constructive-regions-v4',
   ]),
   config: z
     .object({
@@ -195,10 +196,11 @@ const regionCheckpointSchema = z
     if (
       (version === 2 && algorithm !== 'constructive-regions-v1') ||
       (version === 3 && algorithm !== 'constructive-regions-v2') ||
-      (version === 4 && algorithm !== 'constructive-regions-v3')
+      (version === 4 && algorithm !== 'constructive-regions-v3') ||
+      (version === 5 && algorithm !== 'constructive-regions-v4')
     )
       return false
-    if ((version === 4) !== !!state.accounting) return false
+    if ((version === 4 || version === 5) !== !!state.accounting) return false
     if (state.accounting) {
       const { total, checked, excluded, remaining } = state.accounting
       if (

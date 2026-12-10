@@ -69,7 +69,8 @@ export default function ConstructiveTeamOptimizer({
         entry[1].teamId === teamId &&
         (entry[1].version === 2 ||
           entry[1].version === 3 ||
-          entry[1].version === 4)
+          entry[1].version === 4 ||
+          entry[1].version === 5)
     )
     .sort((a, b) => b[1].timestamp - a[1].timestamp)
   const saved = savedRuns.find(([id]) => id === selectedRunId) ?? savedRuns[0]
@@ -198,7 +199,8 @@ export default function ConstructiveTeamOptimizer({
           const value = e.target.value
           if (
             value === 'constructive-regions-v2' ||
-            value === 'constructive-regions-v3'
+            value === 'constructive-regions-v3' ||
+            value === 'constructive-regions-v4'
           )
             setAlgorithm(value)
         }}
@@ -208,6 +210,9 @@ export default function ConstructiveTeamOptimizer({
         </MenuItem>
         <MenuItem value="constructive-regions-v3">
           {t('constructiveTeamOptimizer.algorithmV3')}
+        </MenuItem>
+        <MenuItem value="constructive-regions-v4">
+          {t('constructiveTeamOptimizer.algorithmV4')}
         </MenuItem>
       </TextField>
       {savedRuns.length > 1 && (

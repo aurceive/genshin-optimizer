@@ -77,6 +77,8 @@ export type RegionSearchOptions = {
   propagateAllDifferent?: boolean
   adaptiveVariableOrdering?: boolean
   trackCartesian?: boolean
+  /** Caller proves that omitted initial points cannot form a valid team. */
+  initialFrontier?: readonly SearchRegion[]
   /** Orders branches only; it must return an item in the selected domain. */
   selectCandidate?: (
     domains: readonly (readonly string[])[],
@@ -155,11 +157,28 @@ export async function* searchTeamRegions(
     ({ candidates }) => new Map(candidates.map((id, i) => [id, i]))
   )
   const domains = space.identity
+  const initialFrontier = options.initialFrontier?.map((region) =>
+    region.map(([start, end]) => [start, end] as SearchRange)
+  ) ?? [
+    variables.map(({ candidates }) => [0, candidates.length] as SearchRange),
+  ]
+  if (options.initialFrontier && !options.trackCartesian)
+    throw new Error('Initial frontier requires Cartesian accounting')
+  let initialRemaining = BigInt(0)
+  for (const [i, region] of initialFrontier.entries()) {
+    space.validateRegion(region)
+    initialRemaining += space.regionSize(region)
+    for (let j = 0; j < i; j++)
+      if (space.regionsOverlap(region, initialFrontier[j]))
+        throw new Error('Overlapping initial Cartesian frontier')
+  }
+  if (initialRemaining > space.total)
+    throw new Error('Invalid initial Cartesian frontier')
   const state: RegionSearchState = options.resume
     ? copyState(options.resume)
     : {
         domains,
-        frontier: [variables.map(({ candidates }) => [0, candidates.length])],
+        frontier: initialFrontier,
         counts: {
           regions: 0,
           incompatible: 0,
@@ -175,8 +194,8 @@ export async function* searchTeamRegions(
           accounting: {
             total: space.total.toString(),
             checked: '0',
-            excluded: '0',
-            remaining: space.total.toString(),
+            excluded: (space.total - initialRemaining).toString(),
+            remaining: initialRemaining.toString(),
           },
         }),
       }

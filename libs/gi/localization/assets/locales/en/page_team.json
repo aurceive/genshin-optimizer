@@ -117,6 +117,7 @@
     "algorithm": "Search strategy for new runs",
     "algorithmV2": "Static ordering",
     "algorithmV3": "Adaptive ordering (experimental)",
+    "algorithmV4": "Adaptive ordering with four-piece inference (experimental)",
     "cartesianNotice": "Cartesian assignments (not a count of valid teams):",
     "checked": "Checked",
     "excluded": "Structurally excluded",

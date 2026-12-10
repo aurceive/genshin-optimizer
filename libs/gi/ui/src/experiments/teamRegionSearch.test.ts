@@ -1,6 +1,7 @@
 import type { ArtifactSetKey } from '@genshin-optimizer/gi/consts'
 import {
   areArtifactSetDomainsPossible,
+  isArtifactSetCombinationAllowed,
   supportedArtifactSetDomains,
 } from '@genshin-optimizer/gi/solver'
 import {
@@ -8,6 +9,10 @@ import {
   type RegionSearchOptions,
   searchTeamRegions,
 } from './teamRegionSearch'
+import {
+  requiredFourPieceFrontier,
+  supportedRequiredFourPieceDomains,
+} from './teamTargetSetInference'
 
 async function run(options: RegionSearchOptions) {
   const events = []
@@ -21,6 +26,125 @@ describe('constructive region search', () => {
     { member: 'b', slot: 0, candidates: ['x', 'y'] },
     { member: 'c', slot: 0, candidates: ['y', 'z'] },
   ]
+
+  it('covers four-piece regions exactly across saved frontiers and shared IDs', async () => {
+    const main: ArtifactSetKey = 'ViridescentVenerer'
+    const off: ArtifactSetKey = 'GladiatorsFinale'
+    const exclusion = {
+      rainbow: [2, 4] as (2 | 4)[],
+      ViridescentVenerer: [2] as (2 | 4)[],
+      GladiatorsFinale: [2, 4] as (2 | 4)[],
+    }
+    const setFor = (id: string) => (id.endsWith('-main') ? main : off)
+    const grouped = ['a', 'b'].flatMap((member) =>
+      Array.from({ length: 5 }, (_, slot) => ({
+        member,
+        slot,
+        candidates: [`${member}-${slot}-main`, `${slot}-off`],
+        groups: [main, off],
+      }))
+    )
+    const setDomains = (
+      domains: readonly (readonly string[])[],
+      offset: number
+    ) =>
+      domains
+        .slice(offset, offset + 5)
+        .map((domain) => new Set(domain.map(setFor)))
+    const initialFrontier = requiredFourPieceFrontier(
+      grouped,
+      new Map([
+        ['a', main],
+        ['b', main],
+      ])
+    )
+    expect(initialFrontier).toHaveLength(36)
+    for (let point = 0; point < 2 ** grouped.length; point++) {
+      const coordinates = grouped.map((_, i) => (point >> i) & 1)
+      const covered = initialFrontier.filter((region) =>
+        region.every(
+          ([start, end], i) => coordinates[i] >= start && coordinates[i] < end
+        )
+      ).length
+      const validSets = [0, 5].every(
+        (offset) =>
+          coordinates.slice(offset, offset + 5).filter((value) => value === 0)
+            .length >= 4
+      )
+      expect(covered).toBe(validSets ? 1 : 0)
+    }
+    const visited: string[] = []
+    const options: RegionSearchOptions = {
+      variables: grouped,
+      setsPossible: (domains) =>
+        [0, 5].every((offset) =>
+          areArtifactSetDomainsPossible(setDomains(domains, offset), exclusion)
+        ),
+      propagateSets: (domains) => {
+        const result = [...domains]
+        for (const offset of [0, 5]) {
+          const required = supportedRequiredFourPieceDomains(
+            setDomains(domains, offset),
+            main
+          )
+          if (!required) return undefined
+          const supported = supportedArtifactSetDomains(required, exclusion)
+          if (!supported) return undefined
+          for (let i = 0; i < 5; i++)
+            result[offset + i] = domains[offset + i].filter((id) =>
+              supported[i].has(setFor(id))
+            )
+        }
+        return result
+      },
+      propagateAllDifferent: true,
+      trackCartesian: true,
+      initialFrontier,
+      maxRegions: 30,
+      progressEvery: 30,
+      verify: (assignment) => {
+        const ids = [...assignment['a'], ...assignment['b']]
+        return {
+          objective: ids.filter((id) => setFor(id) === off).length,
+          constraints: [],
+          feasible: true,
+        }
+      },
+      onVerified: (assignment) => {
+        visited.push(JSON.stringify([...assignment['a'], ...assignment['b']]))
+      },
+    }
+    const expected: string[] = []
+    for (let point = 0; point < 2 ** grouped.length; point++) {
+      const ids = grouped.map(
+        ({ candidates }, i) => candidates[(point >> i) & 1]
+      )
+      if (new Set(ids).size !== ids.length) continue
+      if (
+        ![0, 5].every((offset) =>
+          isArtifactSetCombinationAllowed(
+            ids.slice(offset, offset + 5).map(setFor),
+            exclusion
+          )
+        )
+      )
+        continue
+      expected.push(JSON.stringify(ids))
+    }
+    let events = await run(options)
+    expect(events.at(-1)?.reason).toBe('budget')
+    while (events.at(-1)?.reason === 'budget')
+      events = await run({ ...options, resume: events.at(-1)!.state })
+    expect(visited.sort()).toEqual(expected.sort())
+    expect(expected).toHaveLength(31)
+    expect(events.at(-1)?.state.best?.evaluation.objective).toBe(2)
+    expect(events.at(-1)?.state.accounting).toEqual({
+      total: '1024',
+      checked: '31',
+      excluded: '993',
+      remaining: '0',
+    })
+  })
 
   it('reports rectangular frontier volume separately from valid solution counts', async () => {
     const metrics = createRegionSearchMetrics()
@@ -36,11 +160,32 @@ describe('constructive region search', () => {
       maxRegions: 1,
       progressEvery: 1,
     })
+
     expect(metrics.totalCartesian).toBe('4')
     expect(metrics.frontierCartesian).toBe('4')
     expect(metrics.frontierRegions).toBe(2)
     expect(events.at(-1)?.state.counts.verified).toBe(0)
     expect(metrics.matchingMs).toBeGreaterThanOrEqual(0)
+  })
+
+  it('rejects overlapping initial regions or disabled accounting', async () => {
+    const options: RegionSearchOptions = {
+      variables: [{ member: 'a', slot: 0, candidates: ['x', 'y'] }],
+      setsPossible: () => true,
+      verify: () => ({ objective: 1, constraints: [], feasible: true }),
+      maxRegions: 1,
+      progressEvery: 1,
+      initialFrontier: [[[0, 2]], [[1, 2]]],
+      trackCartesian: true,
+    }
+    await expect(run(options)).rejects.toThrow('Overlapping initial')
+    await expect(
+      run({
+        ...options,
+        initialFrontier: [[[0, 1]]],
+        trackCartesian: false,
+      })
+    ).rejects.toThrow('requires Cartesian accounting')
   })
 
   it('records the peak between events without changing the search', async () => {

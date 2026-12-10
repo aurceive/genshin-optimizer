@@ -48,6 +48,7 @@ describe.skipIf(!process.env['GO_TEAM_BASELINE_EXPORT'])(
       for (const algorithm of [
         'constructive-regions-v2',
         'constructive-regions-v3',
+        'constructive-regions-v4',
       ] as const) {
         const started = performance.now()
         const curve: {
@@ -97,10 +98,13 @@ describe.skipIf(!process.env['GO_TEAM_BASELINE_EXPORT'])(
         if (!finished?.state.best)
           throw new Error(`No solution from ${algorithm}`)
         const elapsedMs = performance.now() - started
-        if (algorithm === 'constructive-regions-v3') {
+        if (
+          algorithm === 'constructive-regions-v3' ||
+          algorithm === 'constructive-regions-v4'
+        ) {
           expect(db.teamOptimizerCheckpoints.get(finished.runId)).toMatchObject(
             {
-              version: 4,
+              version: algorithm === 'constructive-regions-v3' ? 4 : 5,
               algorithm,
             }
           )
@@ -116,6 +120,7 @@ describe.skipIf(!process.env['GO_TEAM_BASELINE_EXPORT'])(
           expect(resumed?.state.counts.regions).toBe(
             finished.state.counts.regions + 1
           )
+          expect(resumed?.state.accounting).toBeDefined()
         }
         results.push({
           algorithm,
