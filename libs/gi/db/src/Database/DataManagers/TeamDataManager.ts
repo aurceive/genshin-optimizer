@@ -51,7 +51,7 @@ export interface Team {
   }
   loadoutData: Array<LoadoutDatum | undefined>
   /** Team-level targets: expressions over the members' custom targets. */
-  teamTargets: TeamMultiTarget[]
+  teamTargets?: TeamMultiTarget[]
   lastEdit: number
 }
 export interface TeamMultiTarget {

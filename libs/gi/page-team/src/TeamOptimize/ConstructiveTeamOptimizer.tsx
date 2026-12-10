@@ -1,23 +1,47 @@
+import { CardThemed } from '@genshin-optimizer/common/ui'
 import { allArtifactSlotKeys } from '@genshin-optimizer/gi/consts'
 import type { TeamRegionCheckpoint } from '@genshin-optimizer/gi/db'
 import { useDatabase, useTeam } from '@genshin-optimizer/gi/db-ui'
 import {
   ArtifactCardNano,
+  evaluateCurrentTeamTarget,
+  exportTeamProblem,
   type RegionSearchEvent,
   runPersistedConstructiveTeamSearch,
+  type TeamTargetSpec,
+  teamProblemFileName,
 } from '@genshin-optimizer/gi/ui'
+import AddIcon from '@mui/icons-material/Add'
+import CloseIcon from '@mui/icons-material/Close'
+import DeleteForeverIcon from '@mui/icons-material/DeleteForever'
+import DownloadIcon from '@mui/icons-material/Download'
+import PlayArrowIcon from '@mui/icons-material/PlayArrow'
+import TrendingUpIcon from '@mui/icons-material/TrendingUp'
 import {
   Alert,
   Box,
   Button,
+  ButtonGroup,
+  CardContent,
+  Divider,
   Grid,
+  IconButton,
+  LinearProgress,
   MenuItem,
   TextField,
   Typography,
 } from '@mui/material'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import CurrentTeamCard from './CurrentTeamCard'
+import TeamTargetsCard from './TeamTargetsCard'
 
+type ConstraintRow = { value: string; minimum: string }
+
+/**
+ * Team optimizer page in the layout of the single optimizer: current builds
+ * and settings on top, controls and progress in the middle, results below.
+ */
 export default function ConstructiveTeamOptimizer({
   teamId,
 }: {
@@ -26,12 +50,15 @@ export default function ConstructiveTeamOptimizer({
   const database = useDatabase()
   const team = useTeam(teamId)
   const { t } = useTranslation('page_team')
-  const targets = (team?.loadoutData ?? [])
-    .flatMap((loadout) => {
+  const options = useMemo(() => {
+    const memberOptions = (team?.loadoutData ?? []).flatMap((loadout) => {
       const member = loadout && database.teamChars.get(loadout.teamCharId)
       if (!member || !loadout) return []
       return member.customMultiTargets.map(({ name }) => {
-        const target = { teamCharId: loadout.teamCharId, customTarget: name }
+        const target: TeamTargetSpec = {
+          teamCharId: loadout.teamCharId,
+          customTarget: name,
+        }
         return {
           target,
           value: JSON.stringify(target),
@@ -39,14 +66,26 @@ export default function ConstructiveTeamOptimizer({
         }
       })
     })
-    .filter(
+    const teamOptions = (team?.teamTargets ?? []).map(
+      ({ name, expression }) => {
+        const target: TeamTargetSpec = { expression }
+        return {
+          target,
+          value: JSON.stringify(target),
+          label: `${t('constructiveTeamOptimizer.teamTargetLabel')}: ${name}`,
+        }
+      }
+    )
+    return [...teamOptions, ...memberOptions].filter(
       (item, index, items) =>
         items.findIndex((other) => other.value === item.value) === index
     )
+  }, [database, t, team])
   const [objective, setObjective] = useState('')
-  const [constraint, setConstraint] = useState('')
-  const [minimum, setMinimum] = useState('')
+  const [constraints, setConstraints] = useState<ConstraintRow[]>([])
   const [budget, setBudget] = useState('2000')
+  const [runBudget, setRunBudget] = useState(0)
+  const [runConfig, setRunConfig] = useState<TeamRegionCheckpoint['config']>()
   const [event, setEvent] = useState<RegionSearchEvent & { runId: string }>()
   const [selectedRunId, setSelectedRunId] = useState('')
   const [error, setError] = useState('')
@@ -69,48 +108,55 @@ export default function ConstructiveTeamOptimizer({
   const saved = savedRuns.find(([id]) => id === selectedRunId) ?? savedRuns[0]
   const state = event?.state ?? (running ? undefined : saved?.[1].state)
   const status = running ? 'running' : (event?.reason ?? saved?.[1].status)
-  const accounting = state?.accounting
-  const total = accounting ? BigInt(accounting.total) : BigInt(0)
-  const basisPoints =
-    accounting && total > BigInt(0)
-      ? ((total - BigInt(accounting.remaining)) * BigInt(10000)) / total
-      : undefined
+  // settings of the run whose state is shown
+  const shownConfig = event || running ? runConfig : saved?.[1].config
+
+  /** The settings as search inputs, or undefined when they are incomplete. */
+  function settings() {
+    const selectedObjective = options.find((item) => item.value === objective)
+    const rows = constraints.map(({ value, minimum }) => ({
+      target: options.find((item) => item.value === value)?.target,
+      minimum: Number(minimum),
+      filled: !!minimum.trim(),
+    }))
+    if (
+      !selectedObjective ||
+      rows.some(
+        ({ target, minimum, filled }) =>
+          !target || !filled || !Number.isFinite(minimum)
+      )
+    )
+      return undefined
+    return {
+      objective: selectedObjective.target,
+      constraints: rows.map(({ target, minimum }) => ({
+        target: target!,
+        minimum,
+      })),
+    }
+  }
 
   async function run(resume: boolean) {
     const savedRun = resume ? saved : undefined
-    const selectedObjective = targets.find((item) => item.value === objective)
-    const selectedConstraint = targets.find((item) => item.value === constraint)
-    const min = Number(minimum)
     const maxRegions = Number(budget)
-    if (
-      !Number.isSafeInteger(maxRegions) ||
-      maxRegions <= 0 ||
-      (!savedRun &&
-        (!selectedObjective ||
-          (constraint &&
-            (!selectedConstraint || !minimum.trim() || !Number.isFinite(min)))))
-    ) {
+    const config = savedRun?.[1].config ?? settings()
+    if (!Number.isSafeInteger(maxRegions) || maxRegions <= 0 || !config) {
       setError(t('constructiveTeamOptimizer.invalidSettings'))
       return
     }
-    const runObjective =
-      savedRun?.[1].config.objective ?? selectedObjective!.target
-    const constraints =
-      savedRun?.[1].config.constraints ??
-      (selectedConstraint
-        ? [{ target: selectedConstraint.target, minimum: min }]
-        : [])
     const controller = new AbortController()
     abort.current = controller
     setRunning(true)
+    setRunBudget(maxRegions)
+    setRunConfig(config)
     setError('')
     setEvent(undefined)
     try {
       for await (const update of runPersistedConstructiveTeamSearch(
         database,
         teamId,
-        runObjective,
-        constraints,
+        config.objective,
+        config.constraints,
         {
           maxRegions,
           progressEvery: 100,
@@ -132,161 +178,415 @@ export default function ConstructiveTeamOptimizer({
     }
   }
 
+  function exportProblem() {
+    const config = settings()
+    if (!config) {
+      setError(t('constructiveTeamOptimizer.invalidSettings'))
+      return
+    }
+    try {
+      const problem = exportTeamProblem(
+        database,
+        teamId,
+        config.objective,
+        config.constraints
+      )
+      const url = URL.createObjectURL(
+        new Blob([JSON.stringify(problem)], { type: 'application/json' })
+      )
+      const link = document.createElement('a')
+      link.href = url
+      link.download = teamProblemFileName(problem)
+      link.click()
+      URL.revokeObjectURL(url)
+      setError('')
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure))
+    }
+  }
+
+  const label = (target: TeamTargetSpec) =>
+    options.find((item) => item.value === JSON.stringify(target))?.label ??
+    ('expression' in target ? target.expression : target.customTarget)
+
   return (
     <Box display="flex" flexDirection="column" gap={1} p={1}>
-      <Typography variant="h6">
-        {t('constructiveTeamOptimizer.title')}
-      </Typography>
       <Alert severity="warning">{t('constructiveTeamOptimizer.notice')}</Alert>
-      <TextField
-        select
-        label={t('teamOptimizer.objective')}
-        value={objective}
-        onChange={(e) => setObjective(e.target.value)}
-        disabled={running}
-      >
-        <MenuItem value="" disabled>
-          {t('teamOptimizer.selectObjective')}
-        </MenuItem>
-        {targets.map(({ value, label }) => (
-          <MenuItem key={value} value={value}>
-            {label}
-          </MenuItem>
-        ))}
-      </TextField>
-      <TextField
-        select
-        label={t('teamOptimizer.constraint')}
-        value={constraint}
-        onChange={(e) => setConstraint(e.target.value)}
-        disabled={running}
-      >
-        <MenuItem value="">{t('teamOptimizer.none')}</MenuItem>
-        {targets.map(({ value, label }) => (
-          <MenuItem key={value} value={value}>
-            {label}
-          </MenuItem>
-        ))}
-      </TextField>
-      <TextField
-        label={t('teamOptimizer.minimum')}
-        value={minimum}
-        onChange={(e) => setMinimum(e.target.value)}
-        disabled={running || !constraint}
-        type="number"
-      />
-      <TextField
-        label={t('constructiveTeamOptimizer.budget')}
-        value={budget}
-        onChange={(e) => setBudget(e.target.value)}
-        disabled={running}
-        type="number"
-      />
-      {savedRuns.length > 1 && (
-        <TextField
-          select
-          label={t('constructiveTeamOptimizer.savedRun')}
-          value={saved?.[0] ?? ''}
-          disabled={running}
-          onChange={(e) => {
-            setSelectedRunId(e.target.value)
-            setEvent(undefined)
-          }}
+
+      {/* Top: current builds and settings */}
+      <CurrentTeamCard teamId={teamId} />
+      <Grid container spacing={1}>
+        <Grid item xs={12} md={6}>
+          <TeamTargetsCard teamId={teamId} disabled={running} />
+        </Grid>
+        <Grid item xs={12} md={6}>
+          <CardThemed bgt="light">
+            <CardContent>
+              <Typography sx={{ fontWeight: 'bold' }}>
+                {t('constructiveTeamOptimizer.settings')}
+              </Typography>
+            </CardContent>
+            <Divider />
+            <CardContent
+              sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}
+            >
+              <TextField
+                select
+                size="small"
+                label={t('teamOptimizer.objective')}
+                value={objective}
+                onChange={(e) => setObjective(e.target.value)}
+                disabled={running}
+              >
+                <MenuItem value="" disabled>
+                  {t('teamOptimizer.selectObjective')}
+                </MenuItem>
+                {options.map(({ value, label }) => (
+                  <MenuItem key={value} value={value}>
+                    {label}
+                  </MenuItem>
+                ))}
+              </TextField>
+              {constraints.map((row, index) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: rows have no identity besides their position
+                <Box key={index} display="flex" gap={1} alignItems="center">
+                  <TextField
+                    select
+                    size="small"
+                    label={t('constructiveTeamOptimizer.constraint')}
+                    value={row.value}
+                    disabled={running}
+                    sx={{ flexGrow: 1 }}
+                    onChange={(e) =>
+                      setConstraints(
+                        constraints.map((old, i) =>
+                          i === index ? { ...old, value: e.target.value } : old
+                        )
+                      )
+                    }
+                  >
+                    {options.map(({ value, label }) => (
+                      <MenuItem key={value} value={value}>
+                        {label}
+                      </MenuItem>
+                    ))}
+                  </TextField>
+                  <TextField
+                    size="small"
+                    type="number"
+                    label={t('teamOptimizer.minimum')}
+                    value={row.minimum}
+                    disabled={running}
+                    sx={{ width: '10em' }}
+                    onChange={(e) =>
+                      setConstraints(
+                        constraints.map((old, i) =>
+                          i === index
+                            ? { ...old, minimum: e.target.value }
+                            : old
+                        )
+                      )
+                    }
+                  />
+                  <IconButton
+                    color="error"
+                    disabled={running}
+                    onClick={() =>
+                      setConstraints(constraints.filter((_, i) => i !== index))
+                    }
+                  >
+                    <DeleteForeverIcon />
+                  </IconButton>
+                </Box>
+              ))}
+              <Button
+                size="small"
+                startIcon={<AddIcon />}
+                disabled={running}
+                onClick={() =>
+                  setConstraints([...constraints, { value: '', minimum: '' }])
+                }
+              >
+                {t('constructiveTeamOptimizer.addConstraint')}
+              </Button>
+              <TextField
+                size="small"
+                label={t('constructiveTeamOptimizer.budget')}
+                value={budget}
+                onChange={(e) => setBudget(e.target.value)}
+                disabled={running}
+                type="number"
+              />
+              {savedRuns.length > 0 && (
+                <TextField
+                  select
+                  size="small"
+                  label={t('constructiveTeamOptimizer.savedRun')}
+                  value={saved?.[0] ?? ''}
+                  disabled={running}
+                  onChange={(e) => {
+                    setSelectedRunId(e.target.value)
+                    setEvent(undefined)
+                  }}
+                >
+                  {savedRuns.map(([id, checkpoint]) => (
+                    <MenuItem key={id} value={id}>
+                      {new Date(checkpoint.timestamp).toLocaleString()} —{' '}
+                      {label(checkpoint.config.objective)} (
+                      {t(
+                        `constructiveTeamOptimizer.statuses.${checkpoint.status}`
+                      )}
+                      )
+                    </MenuItem>
+                  ))}
+                </TextField>
+              )}
+            </CardContent>
+          </CardThemed>
+        </Grid>
+      </Grid>
+
+      {/* Middle: controls and progress */}
+      <ButtonGroup>
+        <Button
+          color={running ? 'error' : 'success'}
+          startIcon={running ? <CloseIcon /> : <TrendingUpIcon />}
+          onClick={
+            running ? () => abort.current?.abort() : () => void run(false)
+          }
         >
-          {savedRuns.map(([id, checkpoint]) => (
-            <MenuItem key={id} value={id}>
-              {new Date(checkpoint.timestamp).toLocaleString()} ({id})
-            </MenuItem>
-          ))}
-        </TextField>
-      )}
-      <Box display="flex" gap={1}>
-        <Button disabled={running} onClick={() => void run(false)}>
-          {t('constructiveTeamOptimizer.start')}
+          {running
+            ? t('teamOptimizer.stop')
+            : t('constructiveTeamOptimizer.start')}
         </Button>
         <Button
+          startIcon={<PlayArrowIcon />}
           disabled={running || !saved || !saved[1].state.frontier.length}
           onClick={() => void run(true)}
         >
           {t('constructiveTeamOptimizer.resume')}
         </Button>
-        <Button disabled={!running} onClick={() => abort.current?.abort()}>
-          {t('teamOptimizer.stop')}
+        <Button
+          color="info"
+          startIcon={<DownloadIcon />}
+          disabled={running}
+          onClick={exportProblem}
+        >
+          {t('constructiveTeamOptimizer.exportProblem')}
         </Button>
-      </Box>
+      </ButtonGroup>
+      <ProgressCard
+        state={state}
+        status={status}
+        running={running}
+        runBudget={runBudget}
+      />
       {error && <Alert severity="error">{error}</Alert>}
       {!running && !event && saved?.[1].status === 'failed' && (
         <Alert severity="error">{saved[1].failureMessage}</Alert>
       )}
-      {state && (
-        <>
-          <Typography>
-            {t('teamOptimizer.status')}:{' '}
-            {t(`constructiveTeamOptimizer.statuses.${status ?? 'running'}`)};{' '}
-            {t('constructiveTeamOptimizer.regions')}: {state.counts.regions};{' '}
-            {t('teamOptimizer.verified')}: {state.counts.verified};{' '}
-            {t('teamOptimizer.infeasible')}: {state.counts.infeasible}
-          </Typography>
-          {state.accounting && (
-            <Typography>
-              {t('constructiveTeamOptimizer.cartesianNotice')}{' '}
-              {basisPoints !== undefined &&
-                `${basisPoints / BigInt(100)}.${(basisPoints % BigInt(100))
-                  .toString()
-                  .padStart(2, '0')}% - `}
-              {t('constructiveTeamOptimizer.checked')}:{' '}
-              {state.accounting.checked};{' '}
-              {t('constructiveTeamOptimizer.excluded')}:{' '}
-              {state.accounting.excluded};{' '}
-              {t('constructiveTeamOptimizer.remaining')}:{' '}
-              {state.accounting.remaining};{' '}
-              {t('constructiveTeamOptimizer.total')}: {state.accounting.total}
-            </Typography>
+
+      {/* Bottom: results */}
+      {state?.best && (
+        <ResultCard
+          teamId={teamId}
+          best={state.best}
+          objective={shownConfig?.objective}
+          constraintLabels={(shownConfig?.constraints ?? []).map(
+            ({ target, minimum }) => `${label(target)} ≥ ${minimum}`
           )}
-          {!state.best && (
-            <Typography>{t('constructiveTeamOptimizer.noSolution')}</Typography>
-          )}
-          {state.best && (
-            <>
-              <Alert severity="info">
-                {t('constructiveTeamOptimizer.snapshotNotice')}
-              </Alert>
-              <Typography>
-                {t('teamOptimizer.score')}: {state.best.evaluation.objective}
-              </Typography>
-              <Typography>
-                {t('teamOptimizer.constraintValues')}:{' '}
-                {state.best.evaluation.constraints.join(', ')}
-              </Typography>
-              {Object.values(state.best.assignment)
-                .flat()
-                .some((id) => !database.arts.get(id)) && (
-                <Alert severity="error">
-                  {t('teamOptimizer.missingArtifacts')}
-                </Alert>
-              )}
-              {Object.entries(state.best.assignment).map(([id, artifacts]) => (
-                <Box key={id}>
-                  <Typography>
-                    {database.teamChars.get(id)?.key ?? id}
-                  </Typography>
-                  <Grid container spacing={1}>
-                    {allArtifactSlotKeys.map((slot, index) => (
-                      <Grid item xs={2.4} key={slot}>
-                        <ArtifactCardNano
-                          artifactId={artifacts[index]}
-                          slotKey={slot}
-                          showLocation
-                        />
-                      </Grid>
-                    ))}
-                  </Grid>
-                </Box>
-              ))}
-            </>
-          )}
-        </>
+        />
+      )}
+      {state && !state.best && (
+        <Typography>{t('constructiveTeamOptimizer.noSolution')}</Typography>
       )}
     </Box>
+  )
+}
+
+function ProgressCard({
+  state,
+  status,
+  running,
+  runBudget,
+}: {
+  state: RegionSearchEvent['state'] | undefined
+  status: string | undefined
+  running: boolean
+  runBudget: number
+}) {
+  const { t } = useTranslation('page_team')
+  const accounting = state?.accounting
+  const total = accounting ? BigInt(accounting.total) : BigInt(0)
+  const basisPoints =
+    accounting && total > BigInt(0)
+      ? ((total - BigInt(accounting.remaining)) * BigInt(10000)) / total
+      : undefined
+  const progress =
+    running && runBudget && state
+      ? Math.min(100, (100 * state.counts.regions) / runBudget)
+      : status === 'exhausted' || status === 'budget'
+        ? 100
+        : undefined
+  return (
+    <CardThemed bgt="light">
+      <CardContent sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+        <LinearProgress
+          variant={running && !state ? 'indeterminate' : 'determinate'}
+          value={progress ?? 0}
+          color={status === 'exhausted' ? 'success' : 'primary'}
+        />
+        {!state ? (
+          <Typography color="text.secondary">
+            {running
+              ? t('constructiveTeamOptimizer.preparing')
+              : t('constructiveTeamOptimizer.noRun')}
+          </Typography>
+        ) : (
+          <>
+            <Typography>
+              {t('teamOptimizer.status')}:{' '}
+              {t(`constructiveTeamOptimizer.statuses.${status ?? 'running'}`)};{' '}
+              {t('constructiveTeamOptimizer.regions')}: {state.counts.regions}
+              {running && runBudget ? ` / ${runBudget}` : ''};{' '}
+              {t('teamOptimizer.verified')}: {state.counts.verified};{' '}
+              {t('teamOptimizer.infeasible')}: {state.counts.infeasible}
+            </Typography>
+            {accounting && (
+              <Typography variant="body2" color="text.secondary">
+                {t('constructiveTeamOptimizer.cartesianNotice')}{' '}
+                {basisPoints !== undefined &&
+                  `${basisPoints / BigInt(100)}.${(basisPoints % BigInt(100))
+                    .toString()
+                    .padStart(2, '0')}% - `}
+                {t('constructiveTeamOptimizer.checked')}: {accounting.checked};{' '}
+                {t('constructiveTeamOptimizer.excluded')}: {accounting.excluded}
+                ; {t('constructiveTeamOptimizer.remaining')}:{' '}
+                {accounting.remaining}; {t('constructiveTeamOptimizer.total')}:{' '}
+                {accounting.total}
+              </Typography>
+            )}
+          </>
+        )}
+      </CardContent>
+    </CardThemed>
+  )
+}
+
+function ResultCard({
+  teamId,
+  best,
+  objective,
+  constraintLabels,
+}: {
+  teamId: string
+  best: NonNullable<RegionSearchEvent['state']['best']>
+  objective: TeamTargetSpec | undefined
+  constraintLabels: string[]
+}) {
+  const database = useDatabase()
+  const team = useTeam(teamId)
+  const { t } = useTranslation('page_team')
+  const current = useMemo(() => {
+    if (!objective) return undefined
+    try {
+      return evaluateCurrentTeamTarget(database, teamId, objective)
+    } catch {
+      return undefined
+    }
+  }, [database, objective, team, teamId])
+  const currentIds = useMemo(
+    () =>
+      Object.fromEntries(
+        (team?.loadoutData ?? []).flatMap((loadout) =>
+          loadout
+            ? [
+                [
+                  loadout.teamCharId,
+                  Object.values(
+                    database.teams.getLoadoutArtifactIds(loadout)
+                  ) as (string | undefined)[],
+                ],
+              ]
+            : []
+        )
+      ),
+    [database, team]
+  )
+  const delta =
+    current !== undefined && current !== 0
+      ? best.evaluation.objective / current - 1
+      : undefined
+  return (
+    <CardThemed bgt="light">
+      <CardContent>
+        <Typography sx={{ fontWeight: 'bold' }}>
+          {t('constructiveTeamOptimizer.result.title')}
+        </Typography>
+        <Typography>
+          {t('teamOptimizer.score')}:{' '}
+          <strong>{best.evaluation.objective.toLocaleString()}</strong>
+          {current !== undefined && (
+            <>
+              {' '}
+              ({t('constructiveTeamOptimizer.result.current')}:{' '}
+              {current.toLocaleString()}
+              {delta !== undefined &&
+                `, ${delta >= 0 ? '+' : ''}${(delta * 100).toFixed(2)}%`}
+              )
+            </>
+          )}
+        </Typography>
+        {best.evaluation.constraints.map((value, i) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: constraints are positional
+          <Typography key={i} variant="body2">
+            {constraintLabels[i] ?? `#${i + 1}`}: {value}
+          </Typography>
+        ))}
+        <Alert severity="info" sx={{ mt: 1 }}>
+          {t('constructiveTeamOptimizer.snapshotNotice')}
+        </Alert>
+        {Object.values(best.assignment)
+          .flat()
+          .some((id) => !database.arts.get(id)) && (
+          <Alert severity="error" sx={{ mt: 1 }}>
+            {t('teamOptimizer.missingArtifacts')}
+          </Alert>
+        )}
+      </CardContent>
+      <Divider />
+      <CardContent sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+        {Object.entries(best.assignment).map(([id, artifacts]) => {
+          const unchanged = artifacts.filter((art) =>
+            currentIds[id]?.includes(art)
+          ).length
+          return (
+            <Box key={id}>
+              <Typography>
+                {database.teamChars.get(id)?.key ?? id}{' '}
+                <Typography component="span" color="text.secondary">
+                  (
+                  {t('constructiveTeamOptimizer.result.unchanged', {
+                    count: unchanged,
+                  })}
+                  )
+                </Typography>
+              </Typography>
+              <Grid container spacing={1}>
+                {allArtifactSlotKeys.map((slot, index) => (
+                  <Grid item xs={2.4} key={slot}>
+                    <ArtifactCardNano
+                      artifactId={artifacts[index]}
+                      slotKey={slot}
+                      showLocation
+                    />
+                  </Grid>
+                ))}
+              </Grid>
+            </Box>
+          )
+        })}
+      </CardContent>
+    </CardThemed>
   )
 }

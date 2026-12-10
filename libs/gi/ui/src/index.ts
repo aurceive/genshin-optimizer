@@ -4,7 +4,22 @@ import './App.scss'
 export * from './components'
 export * from './consts'
 export * from './context'
+export type {
+  TeamTarget,
+  TeamTargetSpec,
+} from './experiments/teamCandidate'
 export { runPersistedConstructiveTeamSearch } from './experiments/teamConstructivePersisted'
+export {
+  parseTeamExpression,
+  TeamExpressionError,
+  teamExpressionRefs,
+  teamFunctions,
+} from './experiments/teamExpression'
+export type { TeamProblem } from './experiments/teamProblemExport'
+export {
+  exportTeamProblem,
+  teamProblemFileName,
+} from './experiments/teamProblemExport'
 export type {
   RegionSearchEvent,
   RegionSearchMetrics,
@@ -15,6 +30,10 @@ export {
   createSearchSpace,
   restoreSearchSpace,
 } from './experiments/teamSearchSpace'
+export {
+  evaluateCurrentTeamTarget,
+  teamMemberTargets,
+} from './experiments/teamTargetCurrent'
 export * from './hooks'
 export type * from './type'
 export * from './util'

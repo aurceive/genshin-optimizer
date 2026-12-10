@@ -95,7 +95,7 @@
     "infeasible": "Failed constraints"
   },
   "constructiveTeamOptimizer": {
-    "title": "Experimental constructive team optimizer",
+    "title": "Team optimizer",
     "notice": "Constructs teams from the inventory without starting from equipped builds and prunes regions with proven bounds. Published results are verified; an exhausted search proves the best result optimal up to a relative tolerance of 1e-9. Weapons and team settings are fixed.",
     "budget": "Maximum regions per run",
     "cartesianNotice": "Cartesian assignments (not a count of valid teams):",
@@ -106,7 +106,7 @@
     "start": "Start from inventory",
     "resume": "Resume saved frontier",
     "savedRun": "Saved search",
-    "invalidSettings": "Choose an objective, a valid constraint minimum, and a positive region budget.",
+    "invalidSettings": "Choose an objective, a target and a minimum for every constraint, and a positive region budget.",
     "regions": "Regions visited",
     "noSolution": "No feasible solution found yet.",
     "snapshotNotice": "Results refer to the search snapshot. Artifacts shown reflect the current database; resuming checks the search inputs.",
@@ -116,6 +116,29 @@
       "budget": "Region budget reached",
       "cancelled": "Stopped",
       "failed": "Failed"
+    },
+    "settings": "Search settings",
+    "constraint": "Constraint",
+    "addConstraint": "Add constraint",
+    "teamTargetLabel": "Team",
+    "exportProblem": "Export problem",
+    "preparing": "Preparing the search…",
+    "noRun": "No search yet. Choose an objective and start.",
+    "teamTargets": {
+      "title": "Team targets",
+      "add": "Add",
+      "newName": "Team target",
+      "name": "Name",
+      "expression": "Expression",
+      "value": "With current builds",
+      "empty": "No team targets yet. Member targets come from each member's custom multi-targets.",
+      "help": "Combine member targets: [Character: target], numbers, + - * /, min, max, avg, clamp(lo, hi, x), sum_fraction(a, b) = a / (a + b), threshold(x, t, pass, fail) = x >= t ? pass : fail. Click a chip to append it."
+    },
+    "result": {
+      "title": "Best team found",
+      "current": "current builds",
+      "unchanged_one": "{{count}} of 5 artifacts as now",
+      "unchanged_other": "{{count}} of 5 artifacts as now"
     }
   },
   "loadout": {
