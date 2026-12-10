@@ -12,6 +12,7 @@ import { ArtCharDatabase } from '@genshin-optimizer/gi/db'
 import { createTeamCandidateEvaluator } from './teamCandidate'
 import { runPersistedConstructiveTeamSearch } from './teamConstructivePersisted'
 import type { RegionSearchEvent } from './teamRegionSearch'
+import { countStructuralRegionPoints } from './teamStructuralCount'
 import { inferRequiredFourPieceSet } from './teamTargetSetInference'
 
 describe.skipIf(!process.env['GO_TEAM_BASELINE_EXPORT'])(
@@ -120,10 +121,20 @@ describe.skipIf(!process.env['GO_TEAM_BASELINE_EXPORT'])(
         }
         expect(initial.state.accounting?.remaining).toBe(expected.toString())
         expect(initial.state.accounting?.checked).toBe('0')
+        const model = JSON.parse(initial.state.domains)
+        const uniquePoints = countStructuralRegionPoints(
+          model.variables,
+          initial.state.frontier
+        )
+        expect(uniquePoints).toBeGreaterThan(BigInt(0))
+        expect(uniquePoints).toBeLessThan(expected)
         runId = initial.runId
         console.log(
           'initial set partition:',
-          JSON.stringify(initial.state.accounting)
+          JSON.stringify({
+            ...initial.state.accounting,
+            uniqueIdSetCompatible: uniquePoints.toString(),
+          })
         )
       }
       const previous = db.teamOptimizerCheckpoints.get(runId)

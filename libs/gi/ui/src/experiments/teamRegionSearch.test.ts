@@ -9,6 +9,7 @@ import {
   type RegionSearchOptions,
   searchTeamRegions,
 } from './teamRegionSearch'
+import { countStructuralRegionPoints } from './teamStructuralCount'
 import {
   requiredFourPieceFrontier,
   supportedRequiredFourPieceDomains,
@@ -137,6 +138,9 @@ describe('constructive region search', () => {
       events = await run({ ...options, resume: events.at(-1)!.state })
     expect(visited.sort()).toEqual(expected.sort())
     expect(expected).toHaveLength(31)
+    expect(countStructuralRegionPoints(grouped, initialFrontier)).toBe(
+      BigInt(31)
+    )
     expect(events.at(-1)?.state.best?.evaluation.objective).toBe(2)
     expect(events.at(-1)?.state.accounting).toEqual({
       total: '1024',

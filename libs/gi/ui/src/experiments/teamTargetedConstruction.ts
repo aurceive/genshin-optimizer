@@ -22,6 +22,24 @@ type Candidate = {
   values: Record<string, number>
 }
 
+type TargetOptions = {
+  width: number
+  perParent: number
+  maxCandidatesPerSlot: number
+  objectiveSetPlan?: number
+  objectivePairPlan?: number
+  memberOrder?: 'constraint-first' | 'objective-first' | 'support-first'
+  projection?: 'average' | 'ranked'
+  rounds?: number
+  rotateOrders?: boolean
+  onStep?: (step: number, retained: number) => void
+  onRound?: (round: number, best: number | undefined) => void
+  onVerified?: (
+    assignment: SearchAssignment,
+    evaluation: SearchEvaluation
+  ) => void
+}
+
 /**
  * Bounded candidate proposal, not a covering search. Rankings use a graph
  * projection with averaged unassigned artifacts and may discard solutions.
@@ -31,20 +49,75 @@ export async function constructTargetCandidates(
   teamId: string,
   objective: TeamGraphTarget,
   constraints: { target: TeamGraphTarget; minimum: number }[],
-  options: {
-    width: number
-    perParent: number
-    maxCandidatesPerSlot: number
-    objectiveSetPlan?: number
-    objectivePairPlan?: number
-    memberOrder?: 'constraint-first' | 'objective-first' | 'support-first'
-    projection?: 'average' | 'ranked'
-    onStep?: (step: number, retained: number) => void
-    onVerified?: (
-      assignment: SearchAssignment,
-      evaluation: SearchEvaluation
-    ) => void
+  options: TargetOptions
+) {
+  const rounds = options.rounds ?? 1
+  if (!Number.isSafeInteger(rounds) || rounds <= 0)
+    throw new Error('Round count must be a positive safe integer')
+  let context: SearchAssignment | undefined
+  let result: Awaited<ReturnType<typeof constructTargetRound>> | undefined
+  let first: Awaited<ReturnType<typeof constructTargetRound>> | undefined
+  let plan:
+    | { four: Candidate['setKey'] }
+    | { pair: [Candidate['setKey'], Candidate['setKey']] }
+    | undefined
+  let best:
+    | { assignment: SearchAssignment; evaluation: SearchEvaluation }
+    | undefined
+  let proposed = 0
+  const orders = [
+    'constraint-first',
+    'objective-first',
+    'support-first',
+  ] as const
+  const firstOrder = orders.indexOf(options.memberOrder ?? 'constraint-first')
+  for (let round = 0; round < rounds; round++) {
+    result = await constructTargetRound(
+      database,
+      teamId,
+      objective,
+      constraints,
+      options.rotateOrders
+        ? {
+            ...options,
+            memberOrder: orders[(firstOrder + round) % orders.length],
+          }
+        : options,
+      context,
+      plan
+    )
+    first ??= result
+    if (round === 0 && options.objectiveSetPlan !== undefined)
+      plan = { four: result.plans[options.objectiveSetPlan].set }
+    if (round === 0 && options.objectivePairPlan !== undefined)
+      plan = { pair: result.pairPlans[options.objectivePairPlan].sets }
+    proposed += result.proposed
+    options.onRound?.(round + 1, result.best?.evaluation.objective)
+    if (!result.best) break
+    if (!best || result.best.evaluation.objective > best.evaluation.objective)
+      best = result.best
+    context = result.best.assignment
   }
+  if (!result || !first) throw new Error('No target-search round')
+  return {
+    ...result,
+    plans: first.plans,
+    pairPlans: first.pairPlans,
+    best,
+    proposed,
+  }
+}
+
+async function constructTargetRound(
+  database: ArtCharDatabase,
+  teamId: string,
+  objective: TeamGraphTarget,
+  constraints: { target: TeamGraphTarget; minimum: number }[],
+  options: TargetOptions,
+  context?: SearchAssignment,
+  plan?:
+    | { four: Candidate['setKey'] }
+    | { pair: [Candidate['setKey'], Candidate['setKey']] }
 ) {
   if (
     !Number.isSafeInteger(options.maxCandidatesPerSlot) ||
@@ -117,7 +190,14 @@ export async function constructTargetCandidates(
     )
     if (four.length === 1) preferredFour.set(teamCharId, four[0])
   }
-  const averages = variables.map(({ candidates }) => {
+  const averages = variables.map(({ candidates, member, slot }) => {
+    if (context) {
+      const selected = candidates.find(
+        ({ id }) => id === context[member]?.[slot]
+      )
+      if (!selected) throw new Error('Generated context is outside the domain')
+      return { ...selected.values }
+    }
     const values: Record<string, number> = {}
     for (const candidate of candidates)
       for (const [key, value] of Object.entries(candidate.values))
@@ -223,7 +303,10 @@ export async function constructTargetCandidates(
       options.objectiveSetPlan >= plans.length
     )
       throw new Error('Invalid objective set plan')
-    preferredFour.set(objective.teamCharId, plans[options.objectiveSetPlan].set)
+    preferredFour.set(
+      objective.teamCharId,
+      plan && 'four' in plan ? plan.four : plans[options.objectiveSetPlan].set
+    )
   }
   let preferredPair: [Candidate['setKey'], Candidate['setKey']] | undefined
   if (options.objectivePairPlan !== undefined) {
@@ -235,11 +318,14 @@ export async function constructTargetCandidates(
       throw new Error('Invalid objective pair plan')
     if (preferredFour.has(objective.teamCharId))
       throw new Error('Objective requires a four-piece set')
-    preferredPair = pairPlans[options.objectivePairPlan].sets
+    preferredPair =
+      plan && 'pair' in plan
+        ? plan.pair
+        : pairPlans[options.objectivePairPlan].sets
   }
 
   function projectSets(inputs: Record<string, number>, fixed: number) {
-    if (options.projection !== 'ranked') return
+    if (options.projection !== 'ranked' || context) return
     for (const [member, set] of preferredFour) {
       const positions = variables.flatMap((variable, i) =>
         variable.member === member ? [i] : []
@@ -342,7 +428,7 @@ export async function constructTargetCandidates(
     await new Promise<void>((resolve) => setTimeout(resolve, 0))
   }
 
-  if (options.projection === 'ranked') {
+  if (options.projection === 'ranked' && !context) {
     const average = (candidates: readonly Candidate[]) => {
       const values: Record<string, number> = {}
       for (const candidate of candidates)

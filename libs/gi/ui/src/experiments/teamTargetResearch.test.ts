@@ -4,7 +4,11 @@ import { SandboxStorage } from '@genshin-optimizer/common/database'
 import { allArtifactSlotKeys } from '@genshin-optimizer/gi/consts'
 import { ArtCharDatabase } from '@genshin-optimizer/gi/db'
 import { createTeamCandidateEvaluator } from './teamCandidate'
-import { extractTeamDependencyGraph } from './teamDependencyGraph'
+import {
+  artifactInputValues,
+  evaluateDependencyGraph,
+  extractTeamDependencyGraph,
+} from './teamDependencyGraph'
 import { collectRootDependencies } from './teamGraphAnalysis'
 import { constructTargetCandidates } from './teamTargetedConstruction'
 import { inferRequiredFourPieceSet } from './teamTargetSetInference'
@@ -149,11 +153,34 @@ describe.skipIf(!process.env['GO_TEAM_BASELINE_EXPORT'])(
         const evaluation = verifier.evaluate(saved.assignment)
         expect(evaluation).toEqual(saved.evaluation)
         expect(evaluation.feasible).toBe(true)
+        const objective = {
+          teamCharId: member('Mitya'),
+          customTarget: 'DMG*ERM',
+        }
+        const target = {
+          teamCharId: member('Valeriy'),
+          customTarget: 'Fav prob',
+        }
+        const graph = extractTeamDependencyGraph(db, 'team_77', [
+          objective,
+          target,
+        ])
+        const inputs: Record<string, number> = {}
+        for (const { teamCharId } of verifier.members) {
+          const artifacts = saved.assignment[teamCharId].map((id: string) => {
+            const artifact = db.arts.get(id)
+            if (!artifact) throw new Error('Saved artifact missing')
+            return artifact
+          })
+          Object.assign(inputs, artifactInputValues(teamCharId, artifacts))
+        }
+        const projection = evaluateDependencyGraph(graph, inputs)
         console.log(
           'saved candidate verified:',
           JSON.stringify({
             objective: evaluation.objective,
             constraint: evaluation.constraints[0],
+            projection,
           })
         )
       },
@@ -200,6 +227,7 @@ describe.skipIf(!process.env['GO_TEAM_BASELINE_EXPORT'])(
         process.env['GO_TEAM_BEAM_CANDIDATES'] ?? 40
       )
       const perParent = Number(process.env['GO_TEAM_BEAM_PER_PARENT'] ?? 4)
+      const rounds = Number(process.env['GO_TEAM_ROUNDS'] ?? 1)
       const projection = process.env['GO_TEAM_PROJECTION'] ?? 'average'
       if (projection !== 'average' && projection !== 'ranked')
         throw new Error('Invalid projection')
@@ -222,11 +250,18 @@ describe.skipIf(!process.env['GO_TEAM_BASELINE_EXPORT'])(
           {
             width,
             perParent,
+            rounds,
+            rotateOrders: process.env['GO_TEAM_ROTATE_ORDERS'] === '1',
             maxCandidatesPerSlot,
             objectiveSetPlan,
             objectivePairPlan,
             memberOrder,
             projection,
+            onRound: (round, best) =>
+              console.log(
+                'target construction round:',
+                JSON.stringify({ round, best })
+              ),
             onVerified: (assignment, evaluation) => {
               expect(verifier.check(assignment)).toEqual([])
               expect(verifier.evaluate(assignment)).toEqual(evaluation)
@@ -290,7 +325,20 @@ describe.skipIf(!process.env['GO_TEAM_BASELINE_EXPORT'])(
         )
         return result
       }
-      const initial = await run('constraint-first')
+      const order = process.env['GO_TEAM_MEMBER_ORDER'] ?? 'constraint-first'
+      if (
+        order !== 'constraint-first' &&
+        order !== 'objective-first' &&
+        order !== 'support-first'
+      )
+        throw new Error('Invalid member order')
+      const singleFour = process.env['GO_TEAM_SINGLE_SET_PLAN']
+      const singlePair = process.env['GO_TEAM_SINGLE_PAIR_PLAN']
+      const initial = await run(
+        order,
+        singleFour === undefined ? undefined : Number(singleFour),
+        singlePair === undefined ? undefined : Number(singlePair)
+      )
       if (process.env['GO_TEAM_COMPARE_ORDERS']) {
         await run('objective-first')
         await run('support-first')
