@@ -1,4 +1,5 @@
 import { SandboxStorage } from '@genshin-optimizer/common/database'
+import type { ArtifactSetKey } from '@genshin-optimizer/gi/consts'
 import { allArtifactSlotKeys } from '@genshin-optimizer/gi/consts'
 import { ArtCharDatabase } from '@genshin-optimizer/gi/db'
 import {
@@ -13,7 +14,13 @@ import {
   compileTeamTargets,
   instantiateCompiled,
 } from './teamExactExport'
-import { compileIntervalTargets, createRegionBound } from './teamIntervalBound'
+import {
+  BOUND_TOLERANCE,
+  compileAffineTargets,
+  compileIntervalTargets,
+  createRegionBound,
+} from './teamIntervalBound'
+import { memberEnvelope } from './teamMemberEnvelope'
 import {
   type RegionSearchOptions,
   type RegionVariable,
@@ -24,6 +31,22 @@ import {
   requiredFourPieceFrontier,
   supportedRequiredFourPieceDomains,
 } from './teamTargetSetInference'
+
+/** Search options prepared from the team; run them with `searchTeamRegions`. */
+export type PreparedTeamSearch = {
+  options: Omit<
+    RegionSearchOptions,
+    | 'maxRegions'
+    | 'progressEvery'
+    | 'signal'
+    | 'resume'
+    | 'metrics'
+    | 'onVerified'
+  >
+  /** Numeric bound of the prepared search; absent for empty domains. */
+  bound?: ReturnType<typeof createRegionBound>
+  evaluator: ReturnType<typeof createTeamCandidateEvaluator>
+}
 
 export async function* runConstructiveTeamSearch(
   database: ArtCharDatabase,
@@ -41,6 +64,27 @@ export async function* runConstructiveTeamSearch(
   >
 ) {
   const preparationStarted = options.metrics ? performance.now() : 0
+  const prepared = await prepareConstructiveTeamSearch(
+    database,
+    teamId,
+    objective,
+    constraints
+  )
+  if (options.metrics)
+    options.metrics.preparationMs += performance.now() - preparationStarted
+  yield* searchTeamRegions({ ...prepared.options, ...options })
+}
+
+/**
+ * Build the covering search of a team from a snapshot of the database: domains,
+ * dominance, member envelopes, numeric bound, set propagation and ordering.
+ */
+export async function prepareConstructiveTeamSearch(
+  database: ArtCharDatabase,
+  teamId: string,
+  objective: TeamTarget,
+  constraints: { target: TeamTarget; minimum: number }[]
+): Promise<PreparedTeamSearch> {
   const algorithm = 'constructive-regions-v5'
   const good = database.exportGOOD()
   delete good.teamOptimizerCheckpoints
@@ -74,22 +118,21 @@ export async function* runConstructiveTeamSearch(
           .sort(),
       }))
     )
-    if (options.metrics)
-      options.metrics.preparationMs += performance.now() - preparationStarted
-    yield* searchTeamRegions({
-      ...options,
-      variables,
-      context: JSON.stringify({
-        algorithm: 'empty-domain-v1',
-        objective,
-        constraints,
-        exclusions: evaluator.setExclusions,
-      }),
-      setsPossible: () => true,
-      verify: evaluator.evaluate,
-      trackCartesian: true,
-    })
-    return
+    return {
+      evaluator,
+      options: {
+        variables,
+        context: JSON.stringify({
+          algorithm: 'empty-domain-v1',
+          objective,
+          constraints,
+          exclusions: evaluator.setExclusions,
+        }),
+        setsPossible: () => true,
+        verify: evaluator.evaluate,
+        trackCartesian: true,
+      },
+    }
   }
   const compiled = compileTeamTargets(snapshot, teamId, [
     objective,
@@ -235,7 +278,13 @@ export async function* runConstructiveTeamSearch(
         ([a], [b]) => Number(b === required) - Number(a === required)
       )
     variable.candidates = orderedGroups.flatMap(([, ids]) => ids)
-    variable.groups = orderedGroups.flatMap(([key, ids]) => ids.map(() => key))
+    // Set-group splits only help members with set rules; for the others the
+    // bound sees set bonuses through the set-count inputs anyway.
+    variable.groups = Object.keys(
+      evaluator.setExclusions[variable.member] ?? {}
+    ).length
+      ? orderedGroups.flatMap(([key, ids]) => ids.map(() => key))
+      : undefined
   }
 
   const setFor = (id: string) => {
@@ -299,11 +348,14 @@ export async function* runConstructiveTeamSearch(
       ...variable.candidates.filter((id) => kept.has(id)),
       ...variable.candidates.filter((id) => !kept.has(id)),
     ]
-    const groupOf = new Map(
-      variable.candidates.map((id, j) => [id, variable.groups![j]])
-    )
+    const groups = variable.groups
+    if (groups) {
+      const groupOf = new Map(
+        variable.candidates.map((id, j) => [id, groups[j]])
+      )
+      variable.groups = order.map((id) => groupOf.get(id)!)
+    }
     variable.candidates = order
-    variable.groups = order.map((id) => groupOf.get(id)!)
     return kept.size
   })
   // Dominated candidates sit after the kept ones, outside every initial region.
@@ -311,12 +363,94 @@ export async function* runConstructiveTeamSearch(
     variables.map((variable, i) => ({
       ...variable,
       candidates: variable.candidates.slice(0, keptCounts[i]),
-      groups: variable.groups!.slice(0, keptCounts[i]),
+      groups: variable.groups?.slice(0, keptCounts[i]),
     })),
     requiredByMember
   )
+  // Sound per-member set propagation, cached by the per-slot set options.
+  const setCaches = evaluator.members.map(
+    () => new Map<string, readonly ReadonlySet<string>[] | undefined>()
+  )
+  function supportedMemberSets(
+    memberIndex: number,
+    initial: readonly ReadonlySet<string>[]
+  ): readonly ReadonlySet<string>[] | undefined {
+    const exclusion =
+      evaluator.setExclusions[evaluator.members[memberIndex].teamCharId]
+    if (!exclusion || !Object.keys(exclusion).length) return initial
+    let sets = initial as Set<ArtifactSetKey>[]
+    const required = requiredFour[memberIndex]
+    if (required) {
+      const supported = supportedRequiredFourPieceDomains(sets, required)
+      if (!supported) return undefined
+      sets = supported
+    }
+    const key = JSON.stringify(sets.map((domain) => [...domain].sort()))
+    const cache = setCaches[memberIndex]
+    if (!cache.has(key)) {
+      if (cache.size >= 8192) cache.clear()
+      cache.set(key, supportedArtifactSetDomains(sets, exclusion))
+    }
+    return cache.get(key)
+  }
+  // Member envelopes: exact extremes of each member's relevant inputs over its
+  // builds that obey its set rules and can still meet every constraint.
+  const intervals = compileIntervalTargets(compiled.nodes, keyIndex)
+  const statInputs = compiled.keys.flatMap((key, k) =>
+    JSON.parse(key)[1] === 'art' ? [k] : []
+  )
+  const constraintFloors = constraints.map(
+    ({ minimum }) => minimum - BOUND_TOLERANCE * Math.max(1, Math.abs(minimum))
+  )
+  const envelopeLo = boxLo.slice()
+  const envelopeHi = boxHi.slice()
+  evaluator.members.forEach(({ teamCharId }, memberIndex) => {
+    const memberInputs = compiled.keys.flatMap((key, k) =>
+      JSON.parse(key)[0] === teamCharId ? [k] : []
+    )
+    const extremes = memberInputs.flatMap((input) => {
+      const direction = directions[input]
+      if (direction === 0) return []
+      if (direction === 1) return [{ input, sign: 1 as const }]
+      if (direction === -1) return [{ input, sign: -1 as const }]
+      return [
+        { input, sign: 1 as const },
+        { input, sign: -1 as const },
+      ]
+    })
+    if (!extremes.length) return
+    const offset = memberIndex * allArtifactSlotKeys.length
+    const lo = boxLo.slice()
+    const hi = boxHi.slice()
+    const results = memberEnvelope({
+      slots: allArtifactSlotKeys.map((_, slot) =>
+        variables[offset + slot].candidates.slice(0, keptCounts[offset + slot])
+      ),
+      vector: (slot, id) => dense[offset + slot].get(id)!,
+      set: setFor,
+      supportedSets: (sets) => supportedMemberSets(memberIndex, sets),
+      constraintsPossible: (memberLo, memberHi) => {
+        for (const k of memberInputs) {
+          lo[k] = memberLo[k]
+          hi[k] = memberHi[k]
+        }
+        const out = intervals(lo, hi)
+        // NaN compares false and keeps the build
+        return constraintFloors.every((floor, c) => !(out[2 * c + 3] < floor))
+      },
+      countedSet: (input) => {
+        const [, kind, key] = JSON.parse(compiled.keys[input])
+        return kind === 'artSet' ? key : undefined
+      },
+      extremes,
+      inputCount: compiled.keys.length,
+    })
+    for (const { input, sign, value } of results)
+      if (sign === 1) envelopeHi[input] = Math.min(envelopeHi[input], value)
+      else envelopeLo[input] = Math.max(envelopeLo[input], value)
+  })
   const bound = createRegionBound({
-    intervals: compileIntervalTargets(compiled.nodes, keyIndex),
+    intervals,
     inputCount: compiled.keys.length,
     contribution: (i, id) => {
       const vector = dense[i].get(id)
@@ -324,6 +458,10 @@ export async function* runConstructiveTeamSearch(
       return vector
     },
     minima: constraints.map(({ minimum }) => minimum),
+    envelope: { lo: envelopeLo, hi: envelopeHi },
+    // stats are linearized; set counts stay intervals (their bonuses jump)
+    affine: compileAffineTargets(compiled.nodes, keyIndex, new Set(statInputs)),
+    linearized: statInputs,
   })
   // Branch where the bound discriminates most: the variable whose candidates'
   // objective bounds spread widest, so the rest of its domain tightens soonest.
@@ -376,31 +514,16 @@ export async function* runConstructiveTeamSearch(
       return areArtifactSetDomainsPossible(sets, exclusion)
     })
   }
-  const setCaches = evaluator.members.map(
-    () => new Map<string, ReturnType<typeof supportedArtifactSetDomains>>()
-  )
   function propagateSets(domains: readonly (readonly string[])[]) {
     const result = [...domains]
-    for (const [memberIndex, { teamCharId }] of evaluator.members.entries()) {
-      const exclusion = evaluator.setExclusions[teamCharId]
-      if (!exclusion || !Object.keys(exclusion).length) continue
+    for (const memberIndex of evaluator.members.keys()) {
       const offset = memberIndex * allArtifactSlotKeys.length
-      let sets = allArtifactSlotKeys.map(
-        (_, slot) => new Set(domains[offset + slot].map(setFor))
+      const supported = supportedMemberSets(
+        memberIndex,
+        allArtifactSlotKeys.map(
+          (_, slot) => new Set(domains[offset + slot].map(setFor))
+        )
       )
-      const required = requiredFour[memberIndex]
-      if (required) {
-        const supported = supportedRequiredFourPieceDomains(sets, required)
-        if (!supported) return undefined
-        sets = supported
-      }
-      const key = JSON.stringify(sets.map((domain) => [...domain].sort()))
-      const cache = setCaches[memberIndex]
-      if (!cache.has(key)) {
-        if (cache.size >= 2048) cache.clear()
-        cache.set(key, supportedArtifactSetDomains(sets, exclusion))
-      }
-      const supported = cache.get(key)
       if (!supported) return undefined
       for (let slot = 0; slot < allArtifactSlotKeys.length; slot++)
         result[offset + slot] = domains[offset + slot].filter((id) =>
@@ -430,21 +553,22 @@ export async function* runConstructiveTeamSearch(
   const context = Array.from(new Uint8Array(hash))
     .map((byte) => byte.toString(16).padStart(2, '0'))
     .join('')
-  if (options.metrics)
-    options.metrics.preparationMs += performance.now() - preparationStarted
-  yield* searchTeamRegions({
-    ...options,
-    variables,
-    context,
-    setsPossible,
-    propagateAllDifferent: true,
-    propagateSets,
-    propagateBound: bound.propagate,
-    adaptiveVariableOrdering: true,
-    selectVariable,
-    selectCandidate,
-    trackCartesian: true,
-    initialFrontier,
-    verify: evaluator.evaluate,
-  })
+  return {
+    evaluator,
+    bound,
+    options: {
+      variables,
+      context,
+      setsPossible,
+      propagateAllDifferent: true,
+      propagateSets,
+      propagateBound: bound.propagate,
+      adaptiveVariableOrdering: true,
+      selectVariable,
+      selectCandidate,
+      trackCartesian: true,
+      initialFrontier,
+      verify: evaluator.evaluate,
+    },
+  }
 }
