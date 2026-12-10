@@ -4,73 +4,65 @@ import {
 } from '@genshin-optimizer/common/database'
 import { allArtifactSlotKeys } from '@genshin-optimizer/gi/consts'
 import { ArtCharDatabase } from '../ArtCharDatabase'
-import type {
-  TeamOptimizerCheckpoint,
-  TeamRegionCheckpoint,
-} from './TeamOptimizerCheckpointDataManager'
+import type { TeamRegionCheckpoint } from './TeamOptimizerCheckpointDataManager'
 
-const checkpoint = (): TeamOptimizerCheckpoint => ({
-  version: 1,
+const objective = { teamCharId: 'teamChar_1', customTarget: 'damage' }
+const memberIds = ['teamChar_1', 'teamChar_2', 'teamChar_3', 'teamChar_4']
+
+type RunningCheckpoint = Exclude<TeamRegionCheckpoint, { status: 'failed' }>
+
+const checkpoint = (): RunningCheckpoint => ({
+  version: 5,
+  algorithm: 'constructive-regions-v4',
   teamId: 'team_1',
-  inputFingerprint: 'snapshot-settings-version',
-  algorithm: 'neighborhood-v1',
   config: {
-    objective: { teamCharId: 'teamChar_1', customTarget: 'damage' },
-    constraints: [
-      {
-        target: { teamCharId: 'teamChar_1', customTarget: 'fav' },
-        minimum: 0.9,
-      },
+    objective,
+    constraints: [{ target: objective, minimum: 0.9 }],
+  },
+  state: {
+    domains: 'domain-identity',
+    frontier: [
+      [
+        [0, 3],
+        [0, 2],
+      ],
     ],
-    options: { maxCandidates: 100, progressEvery: 10, includePairs: true },
-  },
-  bestAssignment: {
-    teamChar_1: allArtifactSlotKeys.map((slot) => `art_${slot}`),
-  },
-  objective: 42,
-  constraintValues: [0.94],
-  counts: {
-    generated: 5,
-    rejected: 1,
-    estimated: 4,
-    verified: 2,
-    infeasible: 1,
+    counts: {
+      regions: 1,
+      incompatible: 0,
+      setRejected: 0,
+      verified: 1,
+      infeasible: 0,
+      maxFixed: 0,
+    },
+    accounting: { total: '7', checked: '1', excluded: '0', remaining: '6' },
+    best: {
+      assignment: Object.fromEntries(
+        memberIds.map((id) => [
+          id,
+          allArtifactSlotKeys.map((slot) => `${id}_${slot}`),
+        ])
+      ),
+      evaluation: { objective: 42, constraints: [0.94], feasible: true },
+    },
   },
   elapsedMs: 125.5,
-  firstImprovementMs: 50.25,
-  status: 'running',
   timestamp: 123456,
+  status: 'running',
 })
 
 describe('TeamOptimizerCheckpointDataManager', () => {
-  it('preserves a constructive frontier before the first solution alongside old runs', () => {
+  it('stores a frontier before the first solution and round-trips it', () => {
     const storage = createTestSandboxStorage()
     const db = new ArtCharDatabase(1, storage)
-    const oldId = db.teamOptimizerCheckpoints.new(checkpoint())!
+    const { best: _best, ...state } = checkpoint().state
     const region: TeamRegionCheckpoint = {
-      version: 2,
-      algorithm: 'constructive-regions-v1',
-      teamId: 'team_1',
-      config: { objective: checkpoint().config.objective, constraints: [] },
+      ...checkpoint(),
       state: {
-        domains: 'domain-identity',
-        frontier: [
-          [
-            [0, 3],
-            [0, 2],
-          ],
-        ],
-        counts: {
-          regions: 1,
-          incompatible: 0,
-          setRejected: 0,
-          verified: 0,
-          infeasible: 0,
-          maxFixed: 0,
-        },
+        ...state,
+        counts: { ...state.counts, verified: 0 },
+        accounting: { total: '7', checked: '0', excluded: '1', remaining: '6' },
       },
-      elapsedMs: 1,
-      timestamp: 123,
       status: 'budget',
     }
     const id = db.teamOptimizerCheckpoints.new(region)!
@@ -78,140 +70,13 @@ describe('TeamOptimizerCheckpointDataManager', () => {
     db.saveStorage()
     const reopened = new ArtCharDatabase(1, storage)
     expect(reopened.teamOptimizerCheckpoints.get(id)).toMatchObject(region)
-    expect(reopened.teamOptimizerCheckpoints.get(oldId)).toMatchObject(
-      checkpoint()
-    )
     const imported = new ArtCharDatabase(1, createTestSandboxStorage())
     imported.importGOOD(reopened.exportGOOD(), false, false, false)
     expect(imported.teamOptimizerCheckpoints.get(id)).toMatchObject(region)
+    // an exhausted search cannot keep a frontier
     expect(
       imported.teamOptimizerCheckpoints.set(id, { status: 'exhausted' })
     ).toBe(false)
-  })
-
-  it('distinguishes legacy and propagated constructive checkpoints', () => {
-    const db = new ArtCharDatabase(1, createTestSandboxStorage())
-    const region: TeamRegionCheckpoint = {
-      version: 3,
-      algorithm: 'constructive-regions-v2',
-      teamId: 'team_1',
-      config: { objective: checkpoint().config.objective, constraints: [] },
-      state: {
-        domains: 'domain-identity',
-        frontier: [[[0, 3]]],
-        counts: {
-          regions: 0,
-          incompatible: 0,
-          setRejected: 0,
-          verified: 0,
-          infeasible: 0,
-          maxFixed: 0,
-        },
-      },
-      elapsedMs: 1,
-      timestamp: 123,
-      status: 'budget',
-    }
-    const id = db.teamOptimizerCheckpoints.new(region)
-    expect(id).toBeDefined()
-    expect(db.teamOptimizerCheckpoints.get(id!)).toMatchObject(region)
-    expect(
-      db.teamOptimizerCheckpoints.new({
-        ...region,
-        algorithm: 'constructive-regions-v1',
-      })
-    ).toBeUndefined()
-  })
-
-  it('stores the adaptive strategy separately from old checkpoints', () => {
-    const db = new ArtCharDatabase(1, createTestSandboxStorage())
-    const region: TeamRegionCheckpoint = {
-      version: 4,
-      algorithm: 'constructive-regions-v3',
-      teamId: 'team_1',
-      config: { objective: checkpoint().config.objective, constraints: [] },
-      state: {
-        domains: 'domain-identity',
-        frontier: [[[0, 3]]],
-        counts: {
-          regions: 0,
-          incompatible: 0,
-          setRejected: 0,
-          verified: 0,
-          infeasible: 0,
-          maxFixed: 0,
-        },
-        accounting: { total: '3', checked: '0', excluded: '0', remaining: '3' },
-      },
-      elapsedMs: 1,
-      timestamp: 123,
-      status: 'budget',
-    }
-    const id = db.teamOptimizerCheckpoints.new(region)
-    expect(id).toBeDefined()
-    expect(db.teamOptimizerCheckpoints.get(id!)).toMatchObject(region)
-    expect(
-      db.teamOptimizerCheckpoints.new({ ...region, version: 3 })
-    ).toBeUndefined()
-    expect(
-      db.teamOptimizerCheckpoints.new({
-        ...region,
-        state: {
-          ...region.state,
-          accounting: {
-            total: '3',
-            checked: '0',
-            excluded: '1',
-            remaining: '3',
-          },
-        },
-      })
-    ).toBeUndefined()
-  })
-
-  it('stores four-piece inference checkpoints without accepting old versions', () => {
-    const db = new ArtCharDatabase(1, createTestSandboxStorage())
-    const region: TeamRegionCheckpoint = {
-      version: 5,
-      algorithm: 'constructive-regions-v4',
-      teamId: 'team_1',
-      config: { objective: checkpoint().config.objective, constraints: [] },
-      state: {
-        domains: 'domain-identity',
-        frontier: [[[0, 3]]],
-        counts: {
-          regions: 0,
-          incompatible: 0,
-          setRejected: 0,
-          verified: 0,
-          infeasible: 0,
-          maxFixed: 0,
-        },
-        accounting: { total: '3', checked: '0', excluded: '0', remaining: '3' },
-      },
-      elapsedMs: 1,
-      timestamp: 123,
-      status: 'budget',
-    }
-    const id = db.teamOptimizerCheckpoints.new(region)
-    expect(id).toBeDefined()
-    const restored = new ArtCharDatabase(1, db.storage)
-    expect(restored.teamOptimizerCheckpoints.get(id!)).toMatchObject(region)
-    expect(
-      db.teamOptimizerCheckpoints.new({ ...region, version: 4 })
-    ).toBeUndefined()
-    expect(
-      db.teamOptimizerCheckpoints.new({
-        ...region,
-        algorithm: 'constructive-regions-v3',
-      })
-    ).toBeUndefined()
-    expect(
-      db.teamOptimizerCheckpoints.new({
-        ...region,
-        state: { ...region.state, accounting: undefined },
-      })
-    ).toBeUndefined()
   })
 
   it('creates distinct runs, updates, reconstructs, saves, and round-trips GOOD', () => {
@@ -222,7 +87,7 @@ describe('TeamOptimizerCheckpointDataManager', () => {
     expect(first).not.toBe(second)
     expect(
       db.teamOptimizerCheckpoints.set(first, {
-        objective: 50,
+        elapsedMs: 200,
         status: 'budget',
       })
     ).toBe(true)
@@ -231,7 +96,7 @@ describe('TeamOptimizerCheckpointDataManager', () => {
     const reconstructed = new ArtCharDatabase(1, storage)
     expect(reconstructed.teamOptimizerCheckpoints.get(first)).toMatchObject({
       ...checkpoint(),
-      objective: 50,
+      elapsedMs: 200,
       status: 'budget',
       id: first,
     })
@@ -250,109 +115,86 @@ describe('TeamOptimizerCheckpointDataManager', () => {
     expect(imported.teamOptimizerCheckpoints.keys).toHaveLength(0)
   })
 
-  it('rejects invalid complete and partial values without changing the incumbent', () => {
+  it('rejects invalid complete and partial values without changing the run', () => {
     const db = new ArtCharDatabase(1, createTestSandboxStorage())
     const manager = db.teamOptimizerCheckpoints
     const id = manager.new(checkpoint())!
+    const base = checkpoint()
+    const withState = (state: Partial<TeamRegionCheckpoint['state']>) => ({
+      ...base,
+      state: { ...base.state, ...state },
+    })
     const invalidValues: unknown[] = [
-      { ...checkpoint(), version: 2 },
-      { ...checkpoint(), inputFingerprint: '' },
-      { ...checkpoint(), objective: Number.POSITIVE_INFINITY },
-      { ...checkpoint(), objective: Number.NaN },
-      { ...checkpoint(), constraintValues: [Number.POSITIVE_INFINITY] },
-      { ...checkpoint(), constraintValues: [] },
+      { ...base, version: 4 },
+      { ...base, algorithm: 'constructive-regions-v3' },
+      { ...base, teamId: '' },
+      withState({ accounting: undefined }),
+      withState({
+        accounting: { total: '7', checked: '1', excluded: '1', remaining: '6' },
+      }),
+      withState({
+        accounting: { total: '7', checked: '0', excluded: '1', remaining: '6' },
+      }),
+      withState({ counts: { ...base.state.counts, verified: -1 } }),
+      withState({ counts: { ...base.state.counts, regions: 1.5 } }),
+      withState({
+        best: {
+          ...base.state.best!,
+          evaluation: {
+            objective: Number.NaN,
+            constraints: [1],
+            feasible: true,
+          },
+        },
+      }),
+      withState({
+        best: {
+          ...base.state.best!,
+          evaluation: { objective: 1, constraints: [], feasible: true },
+        },
+      }),
+      withState({
+        best: {
+          ...base.state.best!,
+          evaluation: { objective: 1, constraints: [1], feasible: false },
+        },
+      }),
+      withState({
+        best: {
+          ...base.state.best!,
+          assignment: {
+            ...base.state.best!.assignment,
+            teamChar_2: base.state.best!.assignment['teamChar_1'],
+          },
+        },
+      }),
       {
-        ...checkpoint(),
+        ...base,
         config: {
-          ...checkpoint().config,
-          constraints: [
-            { target: checkpoint().config.objective, minimum: Number.NaN },
-          ],
+          ...base.config,
+          constraints: [{ target: objective, minimum: Number.NaN }],
         },
       },
-      {
-        ...checkpoint(),
-        config: {
-          ...checkpoint().config,
-          options: { ...checkpoint().config.options, maxCandidates: 0 },
-        },
-      },
-      {
-        ...checkpoint(),
-        config: {
-          ...checkpoint().config,
-          options: { ...checkpoint().config.options, progressEvery: 1.5 },
-        },
-      },
-      {
-        ...checkpoint(),
-        config: {
-          ...checkpoint().config,
-          options: { ...checkpoint().config.options, includePairs: 'yes' },
-        },
-      },
-      {
-        ...checkpoint(),
-        config: {
-          ...checkpoint().config,
-          objective: { teamCharId: 'missing', customTarget: 'damage' },
-        },
-      },
-      { ...checkpoint(), counts: { ...checkpoint().counts, verified: -1 } },
-      { ...checkpoint(), counts: { ...checkpoint().counts, generated: 1.5 } },
-      { ...checkpoint(), elapsedMs: -1 },
-      { ...checkpoint(), elapsedMs: Number.NaN },
-      { ...checkpoint(), elapsedMs: Number.POSITIVE_INFINITY },
-      { ...checkpoint(), elapsedMs: undefined },
-      { ...checkpoint(), firstImprovementMs: -1 },
-      { ...checkpoint(), firstImprovementMs: Number.NaN },
-      { ...checkpoint(), firstImprovementMs: Number.POSITIVE_INFINITY },
-      { ...checkpoint(), firstImprovementMs: 125.6 },
-      { ...checkpoint(), status: 'complete' },
-      { ...checkpoint(), status: 'failed' },
-      { ...checkpoint(), status: 'failed', failureMessage: '' },
-      { ...checkpoint(), status: 'running', failureMessage: 'failure' },
-      { ...checkpoint(), timestamp: Number.POSITIVE_INFINITY },
-      { ...checkpoint(), bestAssignment: {} },
-      { ...checkpoint(), bestAssignment: { x: ['art_1'] } },
-      { ...checkpoint(), bestAssignment: { x: Array(5).fill('art_1') } },
-      { ...checkpoint(), inventory: [{ id: 'secret' }] },
+      { ...base, elapsedMs: -1 },
+      { ...base, elapsedMs: Number.POSITIVE_INFINITY },
+      { ...base, status: 'complete' },
+      { ...base, status: 'failed' },
+      { ...base, status: 'failed', failureMessage: '' },
+      { ...base, status: 'running', failureMessage: 'failure' },
+      { ...base, status: 'exhausted' },
+      { ...base, timestamp: Number.POSITIVE_INFINITY },
+      { ...base, inventory: [{ id: 'secret' }] },
     ]
     for (const value of invalidValues) {
-      expect(manager.new(value as TeamOptimizerCheckpoint)).toBeUndefined()
-      expect(manager.set(id, value as TeamOptimizerCheckpoint)).toBe(false)
+      expect(manager.new(value as TeamRegionCheckpoint)).toBeUndefined()
+      expect(manager.set(id, value as TeamRegionCheckpoint)).toBe(false)
     }
-    expect(manager.set(id, { objective: Number.NaN })).toBe(false)
+    expect(manager.set(id, { elapsedMs: Number.NaN })).toBe(false)
     expect(manager.get(id)).toMatchObject(checkpoint())
     expect(manager.keys).toEqual([id])
     expect(
       JSON.stringify(db.exportGOOD().teamOptimizerCheckpoints)
     ).not.toContain('inventory')
-  })
-
-  it('accepts zero, equal, and absent improvement timings', () => {
-    const db = new ArtCharDatabase(1, createTestSandboxStorage())
-    const manager = db.teamOptimizerCheckpoints
-    const id = manager.new({
-      ...checkpoint(),
-      elapsedMs: 0,
-      firstImprovementMs: 0,
-    })!
-    expect(manager.set(id, { elapsedMs: 1.5, firstImprovementMs: 1.5 })).toBe(
-      true
-    )
-    expect(manager.set(id, { elapsedMs: 1 })).toBe(false)
-    expect(manager.set(id, { firstImprovementMs: undefined })).toBe(true)
-    expect(manager.set(id, { elapsedMs: 0 })).toBe(true)
-    const imported = new ArtCharDatabase(1, createTestSandboxStorage())
-    imported.importGOOD(db.exportGOOD(), false, false, false)
-    expect(imported.teamOptimizerCheckpoints.get(id)).toMatchObject({
-      elapsedMs: 0,
-    })
-    const restored = imported.teamOptimizerCheckpoints.get(id)
-    if (restored?.version !== 1)
-      throw new Error('Unexpected checkpoint version')
-    expect(restored.firstImprovementMs).toBeUndefined()
   })
 
   it('preserves malformed and unknown storage and never reuses or overwrites their IDs', () => {
@@ -447,37 +289,16 @@ describe('TeamOptimizerCheckpointDataManager', () => {
     const db = new ArtCharDatabase(1, createTestSandboxStorage())
     const id = db.teamOptimizerCheckpoints.new(checkpoint())!
     const good = db.exportGOOD()
-    const excessive = {
-      ...checkpoint(),
-      id: 'teamOptimizerCheckpoint_4',
-      rawInventory: [],
-    }
     good.teamOptimizerCheckpoints = [
-      { id, objective: 99 } as TeamOptimizerCheckpoint & { id: string },
+      { id, elapsedMs: 99 } as TeamRegionCheckpoint & { id: string },
       {
         ...checkpoint(),
         id: 'teamOptimizerCheckpoint_3',
-        objective: Number.POSITIVE_INFINITY,
+        elapsedMs: Number.POSITIVE_INFINITY,
       },
-      excessive,
-      {
-        ...checkpoint(),
-        id: 'teamOptimizerCheckpoint_5',
-        config: {
-          ...checkpoint().config,
-          options: {
-            maxCandidates: 100,
-            progressEvery: 0,
-            includePairs: false,
-          },
-        },
-      },
-      {
-        ...checkpoint(),
-        id: 'teamOptimizerCheckpoint_6',
-        firstImprovementMs: 200,
-      },
-    ]
+      { ...checkpoint(), id: 'teamOptimizerCheckpoint_4', rawInventory: [] },
+      { ...checkpoint(), id: 'teamOptimizerCheckpoint_5', status: 'exhausted' },
+    ] as (TeamRegionCheckpoint & { id: string })[]
     db.importGOOD(good, false, false, false)
     expect(db.teamOptimizerCheckpoints.keys).toEqual([id])
     expect(db.teamOptimizerCheckpoints.get(id)).toMatchObject(checkpoint())

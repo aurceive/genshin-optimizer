@@ -96,8 +96,6 @@ import type {
 import { defLoadoutExportSetting } from './TeamDataManager'
 import type {
   StoredTeamOptimizerCheckpoint,
-  TeamOptimizerCheckpoint,
-  TeamOptimizerRunConfig,
   TeamRegionCheckpoint,
 } from './TeamOptimizerCheckpointDataManager'
 import { TeamOptimizerCheckpointDataManager } from './TeamOptimizerCheckpointDataManager'
@@ -157,8 +155,6 @@ export type {
   StoredTeamOptimizerCheckpoint,
   Team,
   TeamCharacter,
-  TeamOptimizerCheckpoint,
-  TeamOptimizerRunConfig,
   TeamRegionCheckpoint,
   UnitAddress,
 }

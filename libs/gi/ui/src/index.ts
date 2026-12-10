@@ -5,8 +5,6 @@ export * from './components'
 export * from './consts'
 export * from './context'
 export { runPersistedConstructiveTeamSearch } from './experiments/teamConstructivePersisted'
-export type { TeamOptimizerEvent } from './experiments/teamOptimizerExperiment'
-export { runPersistedTeamOptimizerExperiment } from './experiments/teamOptimizerPersisted'
 export type {
   RegionSearchEvent,
   RegionSearchMetrics,

@@ -73,7 +73,6 @@ describe.skipIf(!process.env['GO_TEAM_BASELINE_EXPORT'])(
           objective,
           constraints,
           {
-            algorithm: 'constructive-regions-v4',
             signal: controller.signal,
             maxRegions: 1,
             progressEvery: 1,
@@ -148,7 +147,6 @@ describe.skipIf(!process.env['GO_TEAM_BASELINE_EXPORT'])(
         constraints,
         {
           resumeId: runId,
-          algorithm: 'constructive-regions-v4',
           maxRegions: Number(process.env['GO_TEAM_REGION_BUDGET'] ?? 2000),
           progressEvery: 100,
           onVerified: (assignment, evaluation) => {

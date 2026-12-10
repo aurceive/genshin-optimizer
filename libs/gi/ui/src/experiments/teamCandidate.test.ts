@@ -5,8 +5,6 @@ import { ArtCharDatabase } from '@genshin-optimizer/gi/db'
 import { getTeamDataCalc } from '../hooks/useTeamData'
 import { createTeamCandidateEvaluator } from './teamCandidate'
 import { runConstructiveTeamSearch } from './teamConstructiveSearch'
-import * as teamDependencyGraph from './teamDependencyGraph'
-import { constructTargetCandidates } from './teamTargetedConstruction'
 
 function fixture() {
   const db = new ArtCharDatabase(1, new SandboxStorage({}))
@@ -80,7 +78,7 @@ function fixture() {
   return { db, ids, teamId, target, create }
 }
 
-it('reports an empty constructive domain without requiring graph evaluation', async () => {
+it('reports an empty constructive domain without compiling targets', async () => {
   const { db, ids, teamId, target } = fixture()
   db.optConfigs.set(db.teamChars.get(ids[0])!.optConfigId, {
     mainStatKeys: { sands: ['eleMas'], goblet: [], circlet: [] },
@@ -95,43 +93,6 @@ it('reports an empty constructive domain without requiring graph evaluation', as
   expect(events.at(-1)?.reason).toBe('exhausted')
   expect(events.at(-1)?.state.best).toBeUndefined()
   expect(events.at(-1)?.state.counts.incompatible).toBe(1)
-})
-
-it('reconstructs teams across rounds using only generated contexts', async () => {
-  const { db, ids, teamId } = fixture()
-  const target = { teamCharId: ids[2], customTarget: 'burst' }
-  const verifier = createTeamCandidateEvaluator(db, teamId, target, [])
-  const rounds: number[] = []
-  let verified = 0
-  const graph = vi.spyOn(teamDependencyGraph, 'extractTeamDependencyGraph')
-  graph.mockReturnValue({
-    nodes: [{ operation: 'const', operands: [], value: 1 }],
-    roots: [0],
-    dynamicKeys: [],
-    unresolvedReads: [],
-    nanComparisonReads: [],
-  })
-  try {
-    const result = await constructTargetCandidates(db, teamId, target, [], {
-      width: 8,
-      perParent: 4,
-      maxCandidatesPerSlot: 4,
-      rounds: 2,
-      rotateOrders: true,
-      onRound: (round) => rounds.push(round),
-      onVerified: (assignment, evaluation) => {
-        expect(verifier.check(assignment)).toEqual([])
-        expect(verifier.evaluate(assignment)).toEqual(evaluation)
-        verified++
-      },
-    })
-    expect(rounds).toEqual([1, 2])
-    expect(verified).toBeGreaterThan(0)
-    expect(result.proposed).toBe(verified)
-    expect(result.best?.evaluation.feasible).toBe(true)
-  } finally {
-    graph.mockRestore()
-  }
 })
 
 it('checks member shape, slots, existence, uniqueness and rejects invalid evaluation', () => {

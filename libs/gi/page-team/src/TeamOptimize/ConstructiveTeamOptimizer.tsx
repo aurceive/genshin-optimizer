@@ -47,9 +47,6 @@ export default function ConstructiveTeamOptimizer({
   const [constraint, setConstraint] = useState('')
   const [minimum, setMinimum] = useState('')
   const [budget, setBudget] = useState('2000')
-  const [algorithm, setAlgorithm] = useState<TeamRegionCheckpoint['algorithm']>(
-    'constructive-regions-v2'
-  )
   const [event, setEvent] = useState<RegionSearchEvent & { runId: string }>()
   const [selectedRunId, setSelectedRunId] = useState('')
   const [error, setError] = useState('')
@@ -66,11 +63,7 @@ export default function ConstructiveTeamOptimizer({
   const savedRuns = database.teamOptimizerCheckpoints.entries
     .filter(
       (entry): entry is [string, TeamRegionCheckpoint] =>
-        entry[1].teamId === teamId &&
-        (entry[1].version === 2 ||
-          entry[1].version === 3 ||
-          entry[1].version === 4 ||
-          entry[1].version === 5)
+        entry[1].teamId === teamId && entry[1].version === 5
     )
     .sort((a, b) => b[1].timestamp - a[1].timestamp)
   const saved = savedRuns.find(([id]) => id === selectedRunId) ?? savedRuns[0]
@@ -123,7 +116,6 @@ export default function ConstructiveTeamOptimizer({
           progressEvery: 100,
           signal: controller.signal,
           resumeId: savedRun?.[0],
-          ...(!savedRun && { algorithm }),
         }
       )) {
         if (mounted.current) {
@@ -190,31 +182,6 @@ export default function ConstructiveTeamOptimizer({
         disabled={running}
         type="number"
       />
-      <TextField
-        select
-        label={t('constructiveTeamOptimizer.algorithm')}
-        value={algorithm}
-        disabled={running}
-        onChange={(e) => {
-          const value = e.target.value
-          if (
-            value === 'constructive-regions-v2' ||
-            value === 'constructive-regions-v3' ||
-            value === 'constructive-regions-v4'
-          )
-            setAlgorithm(value)
-        }}
-      >
-        <MenuItem value="constructive-regions-v2">
-          {t('constructiveTeamOptimizer.algorithmV2')}
-        </MenuItem>
-        <MenuItem value="constructive-regions-v3">
-          {t('constructiveTeamOptimizer.algorithmV3')}
-        </MenuItem>
-        <MenuItem value="constructive-regions-v4">
-          {t('constructiveTeamOptimizer.algorithmV4')}
-        </MenuItem>
-      </TextField>
       {savedRuns.length > 1 && (
         <TextField
           select
@@ -228,8 +195,7 @@ export default function ConstructiveTeamOptimizer({
         >
           {savedRuns.map(([id, checkpoint]) => (
             <MenuItem key={id} value={id}>
-              {new Date(checkpoint.timestamp).toLocaleString()} -{' '}
-              {checkpoint.algorithm} ({id})
+              {new Date(checkpoint.timestamp).toLocaleString()} ({id})
             </MenuItem>
           ))}
         </TextField>

@@ -9,15 +9,16 @@ import type {
 import { isArtifactSetCombinationAllowed } from '@genshin-optimizer/gi/solver'
 import { getTeamDataCalc } from '../hooks/useTeamData'
 import { createTeamArtifactFilters } from './teamArtifactFilters'
-import type { TeamGraphTarget } from './teamDependencyGraph'
 
 export type TeamAssignment = Record<string, string[]>
+/** A named custom target of one team member. */
+export type TeamTarget = { teamCharId: string; customTarget: string }
 
 export function createTeamCandidateEvaluator(
   database: ArtCharDatabase,
   teamId: string,
-  objective: TeamGraphTarget,
-  constraints: { target: TeamGraphTarget; minimum: number }[]
+  objective: TeamTarget,
+  constraints: { target: TeamTarget; minimum: number }[]
 ) {
   const team = database.teams.get(teamId)
   if (team?.loadoutData.length !== 4)

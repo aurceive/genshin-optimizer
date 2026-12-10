@@ -11,101 +11,6 @@ const count = z.number().int().nonnegative().safe()
 const targetSchema = z
   .object({ teamCharId: nonempty, customTarget: nonempty })
   .strict()
-const configSchema = z
-  .object({
-    objective: targetSchema,
-    constraints: z.array(
-      z.object({ target: targetSchema, minimum: z.number().finite() }).strict()
-    ),
-    options: z
-      .object({
-        maxCandidates: z.number().int().positive().safe(),
-        progressEvery: z.number().int().positive().safe(),
-        includePairs: z.boolean(),
-      })
-      .strict(),
-  })
-  .strict()
-const checkpointFields = {
-  version: z.literal(1),
-  teamId: nonempty,
-  inputFingerprint: nonempty,
-  algorithm: nonempty,
-  config: configSchema,
-  bestAssignment: z.record(
-    nonempty,
-    z.array(nonempty).length(allArtifactSlotKeys.length)
-  ),
-  objective: z.number().finite(),
-  constraintValues: z.array(z.number().finite()),
-  counts: z
-    .object({
-      generated: count,
-      rejected: count,
-      estimated: count,
-      verified: count,
-      infeasible: count,
-    })
-    .strict(),
-  elapsedMs: z.number().finite().nonnegative(),
-  firstImprovementMs: z.number().finite().nonnegative().optional(),
-  timestamp: z.number().int().nonnegative().safe(),
-}
-const checkpointSchema = z
-  .discriminatedUnion('status', [
-    z
-      .object({
-        ...checkpointFields,
-        status: z.enum([
-          'running',
-          'neighborhood-exhausted',
-          'budget',
-          'cancelled',
-        ]),
-        failureMessage: z.never().optional(),
-      })
-      .strict(),
-    z
-      .object({
-        ...checkpointFields,
-        status: z.literal('failed'),
-        failureMessage: nonempty,
-      })
-      .strict(),
-  ])
-  .refine(
-    ({
-      bestAssignment,
-      config,
-      constraintValues,
-      elapsedMs,
-      firstImprovementMs,
-    }) => {
-      const assignments = Object.values(bestAssignment)
-      const ids = assignments.flat()
-      const members = Object.keys(bestAssignment)
-      return (
-        assignments.length > 0 &&
-        new Set(ids).size === ids.length &&
-        (firstImprovementMs === undefined || firstImprovementMs <= elapsedMs) &&
-        constraintValues.length === config.constraints.length &&
-        members.includes(config.objective.teamCharId) &&
-        config.constraints.every(({ target }) =>
-          members.includes(target.teamCharId)
-        )
-      )
-    }
-  )
-
-/**
- * An incumbent and its metadata, not a saved search frontier. Artifact IDs in
- * each assignment follow allArtifactSlotKeys order. The caller must compare
- * inputFingerprint against the current snapshot, settings, and versions;
- * constraintValues are in config.constraints order. This does not save inventory.
- */
-export type TeamOptimizerCheckpoint = z.infer<typeof checkpointSchema>
-export type TeamOptimizerRunConfig = z.infer<typeof configSchema>
-
 const regionStateSchema = z
   .object({
     domains: nonempty,
@@ -152,14 +57,9 @@ const regionStateSchema = z
   .strict()
 
 const regionFields = {
-  version: z.union([z.literal(2), z.literal(3), z.literal(4), z.literal(5)]),
+  version: z.literal(5),
   teamId: nonempty,
-  algorithm: z.enum([
-    'constructive-regions-v1',
-    'constructive-regions-v2',
-    'constructive-regions-v3',
-    'constructive-regions-v4',
-  ]),
+  algorithm: z.literal('constructive-regions-v4'),
   config: z
     .object({
       objective: targetSchema,
@@ -192,26 +92,17 @@ const regionCheckpointSchema = z
       })
       .strict(),
   ])
-  .refine(({ config, state, status, version, algorithm }) => {
+  .refine(({ config, state, status }) => {
+    if (!state.accounting) return false
+    const { total, checked, excluded, remaining } = state.accounting
     if (
-      (version === 2 && algorithm !== 'constructive-regions-v1') ||
-      (version === 3 && algorithm !== 'constructive-regions-v2') ||
-      (version === 4 && algorithm !== 'constructive-regions-v3') ||
-      (version === 5 && algorithm !== 'constructive-regions-v4')
+      ![total, checked, excluded, remaining].every((value) =>
+        /^(0|[1-9]\d*)$/.test(value)
+      ) ||
+      BigInt(checked) !== BigInt(state.counts.verified) ||
+      BigInt(checked) + BigInt(excluded) + BigInt(remaining) !== BigInt(total)
     )
       return false
-    if ((version === 4 || version === 5) !== !!state.accounting) return false
-    if (state.accounting) {
-      const { total, checked, excluded, remaining } = state.accounting
-      if (
-        ![total, checked, excluded, remaining].every((value) =>
-          /^(0|[1-9]\d*)$/.test(value)
-        ) ||
-        BigInt(checked) !== BigInt(state.counts.verified) ||
-        BigInt(checked) + BigInt(excluded) + BigInt(remaining) !== BigInt(total)
-      )
-        return false
-    }
     if (status === 'exhausted' && state.frontier.length) return false
     if (!state.best) return true
     const assignments = Object.values(state.best.assignment)
@@ -227,15 +118,11 @@ const regionCheckpointSchema = z
     )
   })
 
+/** Saved frontier and incumbent of the constructive region search. */
 export type TeamRegionCheckpoint = z.infer<typeof regionCheckpointSchema>
-export type StoredTeamOptimizerCheckpoint =
-  | TeamOptimizerCheckpoint
-  | TeamRegionCheckpoint
+export type StoredTeamOptimizerCheckpoint = TeamRegionCheckpoint
 
-const storedCheckpointSchema = z.union([
-  checkpointSchema,
-  regionCheckpointSchema,
-])
+const storedCheckpointSchema = regionCheckpointSchema
 
 const storagePrefix = 'teamOptimizerCheckpoint_'
 const idPattern = /^teamOptimizerCheckpoint_\d+$/

@@ -1,14 +1,78 @@
 import {
   allArtifactSetKeys,
   allArtifactSlotKeys,
+  allMainStatKeys,
+  allSubstatKeys,
 } from '@genshin-optimizer/gi/consts'
-import type { ArtCharDatabase } from '@genshin-optimizer/gi/db'
+import type { ArtCharDatabase, ICachedArtifact } from '@genshin-optimizer/gi/db'
 import type { Data, NumNode, OptNode } from '@genshin-optimizer/gi/wr'
-import { dynRead, optimize } from '@genshin-optimizer/gi/wr'
+import { dataObjForArtifact, dynRead, optimize } from '@genshin-optimizer/gi/wr'
 import { getTeamDataCalc } from '../hooks/useTeamData'
+import type { TeamTarget } from './teamCandidate'
 import { createTeamCandidateEvaluator } from './teamCandidate'
-import type { TeamGraphTarget } from './teamDependencyGraph'
-import { artifactInputKey, artifactInputValues } from './teamDependencyGraph'
+
+const statKeys = [...new Set([...allMainStatKeys, ...allSubstatKeys])]
+
+export function artifactInputKey(
+  teamCharId: string,
+  kind: 'art' | 'artSet',
+  key: string
+): string {
+  return JSON.stringify([teamCharId, kind, key])
+}
+
+function symbolicArtifacts(teamCharId: string): Data {
+  return {
+    art: Object.fromEntries(
+      statKeys.map((key) => [
+        key,
+        dynRead(artifactInputKey(teamCharId, 'art', key)),
+      ])
+    ),
+    artSet: Object.fromEntries(
+      allArtifactSetKeys.map((key) => [
+        key,
+        dynRead(artifactInputKey(teamCharId, 'artSet', key)),
+      ])
+    ),
+  }
+}
+
+/** Aggregate exactly the WR artifact contributions, including zero set counts. */
+export function artifactInputValues(
+  teamCharId: string,
+  artifacts: ICachedArtifact[]
+): Record<string, number> {
+  const result: Record<string, number> = {}
+  for (const key of statKeys)
+    result[artifactInputKey(teamCharId, 'art', key)] = 0
+  for (const key of allArtifactSetKeys)
+    result[artifactInputKey(teamCharId, 'artSet', key)] = 0
+  for (const artifact of artifacts) {
+    const contribution = dataObjForArtifact(artifact)
+    for (const kind of ['art', 'artSet'] as const) {
+      for (const [key, node] of Object.entries(contribution[kind] ?? {})) {
+        if (
+          kind === 'art' &&
+          !statKeys.includes(key as (typeof statKeys)[number])
+        )
+          continue
+        if (
+          !node ||
+          !('operation' in node) ||
+          node.operation !== 'const' ||
+          typeof node.value !== 'number'
+        )
+          throw new Error(`Unexpected artifact contribution ${kind}.${key}`)
+        const input = artifactInputKey(teamCharId, kind, key)
+        if (!(input in result))
+          throw new Error(`Unsupported artifact key ${key}`)
+        result[input] += node.value
+      }
+    }
+  }
+  return result
+}
 
 /**
  * Compile team custom targets into straight-line JS over a flat input vector.
@@ -19,21 +83,17 @@ import { artifactInputKey, artifactInputValues } from './teamDependencyGraph'
 export function compileTeamTargets(
   database: ArtCharDatabase,
   teamId: string,
-  targets: TeamGraphTarget[]
+  targets: TeamTarget[]
 ) {
   const team = database.teams.get(teamId)
   if (!team) throw new Error('Missing team')
-  const statKeys = new Set<string>()
   const override: Record<string, { art: Data }> = {}
   for (const loadout of team.loadoutData) {
     if (!loadout) throw new Error('Incomplete team')
     const id = loadout.teamCharId
     const art: Record<string, NumNode> = {}
     const artSet: Record<string, NumNode> = {}
-    // every stat key a real artifact can contribute
-    for (const art0 of database.arts.values)
-      for (const key of Object.keys(artifactInputValues(id, [art0])))
-        statKeys.add(JSON.parse(key)[2])
+    // every stat key an artifact can contribute (see artifactInputValues)
     for (const key of statKeys)
       art[key] = dynRead(artifactInputKey(id, 'art', key))
     for (const key of allArtifactSetKeys)
@@ -252,8 +312,8 @@ export function analyzeMonotonicity(
 export function exportExactProblem(
   database: ArtCharDatabase,
   teamId: string,
-  objective: TeamGraphTarget,
-  constraints: { target: TeamGraphTarget; minimum: number }[]
+  objective: TeamTarget,
+  constraints: { target: TeamTarget; minimum: number }[]
 ) {
   const evaluator = createTeamCandidateEvaluator(
     database,

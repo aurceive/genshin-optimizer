@@ -6,13 +6,12 @@ import {
   exclusionToAllowed,
   supportedArtifactSetDomains,
 } from '@genshin-optimizer/gi/solver'
-import { createTeamCandidateEvaluator } from './teamCandidate'
+import { createTeamCandidateEvaluator, type TeamTarget } from './teamCandidate'
 import {
   artifactInputValues,
-  evaluateDependencyGraph,
-  extractTeamDependencyGraph,
-  type TeamGraphTarget,
-} from './teamDependencyGraph'
+  compileTeamTargets,
+  instantiateCompiled,
+} from './teamExactExport'
 import {
   type RegionSearchOptions,
   type RegionVariable,
@@ -27,8 +26,8 @@ import {
 export async function* runConstructiveTeamSearch(
   database: ArtCharDatabase,
   teamId: string,
-  objective: TeamGraphTarget,
-  constraints: { target: TeamGraphTarget; minimum: number }[],
+  objective: TeamTarget,
+  constraints: { target: TeamTarget; minimum: number }[],
   options: Pick<
     RegionSearchOptions,
     | 'maxRegions'
@@ -37,16 +36,10 @@ export async function* runConstructiveTeamSearch(
     | 'resume'
     | 'metrics'
     | 'onVerified'
-  > & {
-    algorithm?:
-      | 'constructive-regions-v1'
-      | 'constructive-regions-v2'
-      | 'constructive-regions-v3'
-      | 'constructive-regions-v4'
-  }
+  >
 ) {
   const preparationStarted = options.metrics ? performance.now() : 0
-  const algorithm = options.algorithm ?? 'constructive-regions-v2'
+  const algorithm = 'constructive-regions-v4'
   const good = database.exportGOOD()
   delete good.teamOptimizerCheckpoints
   const snapshot = new ArtCharDatabase(database.dbIndex, new SandboxStorage({}))
@@ -92,29 +85,26 @@ export async function* runConstructiveTeamSearch(
       }),
       setsPossible: () => true,
       verify: evaluator.evaluate,
-      trackCartesian:
-        algorithm === 'constructive-regions-v3' ||
-        algorithm === 'constructive-regions-v4',
+      trackCartesian: true,
     })
     return
   }
-  const graph = extractTeamDependencyGraph(snapshot, teamId, [
+  const compiled = compileTeamTargets(snapshot, teamId, [
     objective,
     ...constraints.map(({ target }) => target),
   ])
-  const graphKeys = new Set(graph.dynamicKeys)
+  const evaluateTargets = instantiateCompiled(compiled.source)
+  const keyIndex = new Map(compiled.keys.map((key, i) => [key, i]))
   const requiredFour = evaluator.members.map(({ teamCharId }) =>
-    algorithm === 'constructive-regions-v4'
-      ? inferRequiredFourPieceSet(
-          allArtifactSlotKeys.map(
-            (slot) =>
-              new Set(
-                evaluator.domains[teamCharId][slot].map(({ setKey }) => setKey)
-              )
-          ),
-          evaluator.setExclusions[teamCharId]
-        )
-      : undefined
+    inferRequiredFourPieceSet(
+      allArtifactSlotKeys.map(
+        (slot) =>
+          new Set(
+            evaluator.domains[teamCharId][slot].map(({ setKey }) => setKey)
+          )
+      ),
+      evaluator.setExclusions[teamCharId]
+    )
   )
   const requiredByMember = new Map(
     evaluator.members.flatMap(({ teamCharId }, i) => {
@@ -123,8 +113,9 @@ export async function* runConstructiveTeamSearch(
     })
   )
   const variables: RegionVariable[] = []
-  const contributions: Record<string, number>[][] = []
-  const reference = Object.fromEntries(graph.dynamicKeys.map((key) => [key, 0]))
+  // Sparse contribution of each candidate: [compiled input index, value]
+  const contributions: [number, number][][][] = []
+  const reference = new Float64Array(compiled.keys.length)
   const setById = new Map<
     string,
     (typeof evaluator.domains)[string][(typeof allArtifactSlotKeys)[number]][number]['setKey']
@@ -136,15 +127,15 @@ export async function* runConstructiveTeamSearch(
       )
       const values = artifacts.map((art) => {
         setById.set(art.id, art.setKey)
-        return Object.fromEntries(
-          Object.entries(artifactInputValues(teamCharId, [art])).filter(
-            ([key, value]) => graphKeys.has(key) && value !== 0
-          )
+        return Object.entries(artifactInputValues(teamCharId, [art])).flatMap(
+          ([key, value]): [number, number][] => {
+            const index = keyIndex.get(key)
+            return index !== undefined && value !== 0 ? [[index, value]] : []
+          }
         )
       })
       if (values[0])
-        for (const [key, value] of Object.entries(values[0]))
-          reference[key] += value
+        for (const [index, value] of values[0]) reference[index] += value
       variables.push({
         member: teamCharId,
         slot: index,
@@ -164,13 +155,12 @@ export async function* runConstructiveTeamSearch(
   // The reference is constructed from domain entries, not equipped builds.
   // Its scores only order choices; they are not bounds or feasibility checks.
   variables.forEach((variable, i) => {
-    const baseline = contributions[i][0] ?? {}
+    const baseline = contributions[i][0] ?? []
     const ranked = variable.candidates.map((id, j) => {
-      const inputs = { ...reference }
-      for (const [key, value] of Object.entries(baseline)) inputs[key] -= value
-      for (const [key, value] of Object.entries(contributions[i][j]))
-        inputs[key] += value
-      const result = evaluateDependencyGraph(graph, inputs)
+      const inputs = new Float64Array(reference)
+      for (const [index, value] of baseline) inputs[index] -= value
+      for (const [index, value] of contributions[i][j]) inputs[index] += value
+      const result = evaluateTargets(inputs)
       const deficit = constraints.reduce(
         (sum, { minimum }, k) =>
           sum +
@@ -227,28 +217,23 @@ export async function* runConstructiveTeamSearch(
             Number(setById.get(a) === preferred)
         )
   }
-
-  if (algorithm !== 'constructive-regions-v1') {
-    for (const variable of variables) {
-      const groups = new Map<string, string[]>()
-      for (const id of variable.candidates) {
-        const key = setById.get(id)
-        if (!key) throw new Error(`Unknown artifact ${id}`)
-        const group = groups.get(key) ?? []
-        group.push(id)
-        groups.set(key, group)
-      }
-      const orderedGroups = [...groups]
-      const required = requiredByMember.get(variable.member)
-      if (required)
-        orderedGroups.sort(
-          ([a], [b]) => Number(b === required) - Number(a === required)
-        )
-      variable.candidates = orderedGroups.flatMap(([, ids]) => ids)
-      variable.groups = orderedGroups.flatMap(([key, ids]) =>
-        ids.map(() => key)
-      )
+  for (const variable of variables) {
+    const groups = new Map<string, string[]>()
+    for (const id of variable.candidates) {
+      const key = setById.get(id)
+      if (!key) throw new Error(`Unknown artifact ${id}`)
+      const group = groups.get(key) ?? []
+      group.push(id)
+      groups.set(key, group)
     }
+    const orderedGroups = [...groups]
+    const required = requiredByMember.get(variable.member)
+    if (required)
+      orderedGroups.sort(
+        ([a], [b]) => Number(b === required) - Number(a === required)
+      )
+    variable.candidates = orderedGroups.flatMap(([, ids]) => ids)
+    variable.groups = orderedGroups.flatMap(([key, ids]) => ids.map(() => key))
   }
 
   const setFor = (id: string) => {
@@ -265,11 +250,11 @@ export async function* runConstructiveTeamSearch(
     return new Map(original.map((artifact, j) => [artifact.id, values[j]]))
   })
   function selectCandidate(domains: readonly (readonly string[])[], i: number) {
-    const inputs = Object.fromEntries(graph.dynamicKeys.map((key) => [key, 0]))
+    const inputs = new Float64Array(compiled.keys.length)
     domains.forEach((domain, j) => {
       const values = contributionsById[j].get(domain[0])
       if (!values) throw new Error('Missing candidate contribution')
-      for (const [key, value] of Object.entries(values)) inputs[key] += value
+      for (const [index, value] of values) inputs[index] += value
     })
     const original = contributionsById[i].get(domains[i][0])
     if (!original) throw new Error('Missing candidate contribution')
@@ -277,11 +262,10 @@ export async function* runConstructiveTeamSearch(
     for (const id of domains[i]) {
       const values = contributionsById[i].get(id)
       if (!values) throw new Error('Missing candidate contribution')
-      const adjusted = { ...inputs }
-      for (const [key, value] of Object.entries(original))
-        adjusted[key] -= value
-      for (const [key, value] of Object.entries(values)) adjusted[key] += value
-      const result = evaluateDependencyGraph(graph, adjusted)
+      const adjusted = new Float64Array(inputs)
+      for (const [index, value] of original) adjusted[index] -= value
+      for (const [index, value] of values) adjusted[index] += value
+      const result = evaluateTargets(adjusted)
       const deficit = constraints.reduce(
         (sum, { minimum }, k) =>
           sum +
@@ -345,7 +329,7 @@ export async function* runConstructiveTeamSearch(
     throw new Error('Web Crypto is required to identify the search input')
   const identity = JSON.stringify({
     algorithm,
-    graph,
+    compiled: { keys: compiled.keys, source: compiled.source },
     constraints,
     exclusions: evaluator.setExclusions,
     contributions,
@@ -369,25 +353,12 @@ export async function* runConstructiveTeamSearch(
     variables,
     context,
     setsPossible,
-    ...(algorithm !== 'constructive-regions-v1'
-      ? { propagateAllDifferent: true, propagateSets }
-      : {}),
-    ...(algorithm === 'constructive-regions-v3' ||
-    algorithm === 'constructive-regions-v4'
-      ? {
-          adaptiveVariableOrdering: true,
-          selectCandidate,
-          trackCartesian: true,
-        }
-      : {}),
-    ...(algorithm === 'constructive-regions-v4'
-      ? {
-          initialFrontier: requiredFourPieceFrontier(
-            variables,
-            requiredByMember
-          ),
-        }
-      : {}),
+    propagateAllDifferent: true,
+    propagateSets,
+    adaptiveVariableOrdering: true,
+    selectCandidate,
+    trackCartesian: true,
+    initialFrontier: requiredFourPieceFrontier(variables, requiredByMember),
     verify: evaluator.evaluate,
   })
 }
