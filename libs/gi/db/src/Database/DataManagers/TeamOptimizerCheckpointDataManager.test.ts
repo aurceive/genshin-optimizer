@@ -79,6 +79,37 @@ describe('TeamOptimizerCheckpointDataManager', () => {
     ).toBe(false)
   })
 
+  it('accepts team expression targets and round-trips them', () => {
+    const storage = createTestSandboxStorage()
+    const db = new ArtCharDatabase(1, storage)
+    const expression = {
+      expression: '[A: damage] * threshold([B: fav], 0.9, 1, 0)',
+    }
+    const region: TeamRegionCheckpoint = {
+      ...checkpoint(),
+      config: {
+        objective: expression,
+        constraints: [{ target: expression, minimum: 1 }],
+      },
+    }
+    const id = db.teamOptimizerCheckpoints.new(region)!
+    expect(id).toBeTruthy()
+    db.saveStorage()
+    expect(
+      new ArtCharDatabase(1, storage).teamOptimizerCheckpoints.get(id)
+    ).toMatchObject(region)
+    // a target is either a member target or an expression, not both
+    expect(
+      db.teamOptimizerCheckpoints.new({
+        ...region,
+        config: {
+          objective: { ...objective, ...expression },
+          constraints: [],
+        },
+      } as unknown as TeamRegionCheckpoint)
+    ).toBeFalsy()
+  })
+
   it('creates distinct runs, updates, reconstructs, saves, and round-trips GOOD', () => {
     const storage = createTestSandboxStorage()
     const db = new ArtCharDatabase(1, storage)

@@ -50,7 +50,14 @@ export interface Team {
     reaction: { [key: string]: string }
   }
   loadoutData: Array<LoadoutDatum | undefined>
+  /** Team-level targets: expressions over the members' custom targets. */
+  teamTargets: TeamMultiTarget[]
   lastEdit: number
+}
+export interface TeamMultiTarget {
+  name: string
+  /** e.g. `[Mitya: DMG*ERM] + [Odette: DMG]`; see `parseTeamExpression` */
+  expression: string
 }
 export type LoadoutExportSetting = {
   convertEquipped: boolean
@@ -93,6 +100,7 @@ export class TeamDataManager extends DataManager<
       enemyOverride,
       conditional,
       loadoutData,
+      teamTargets,
       lastEdit,
     } = obj as Team
     if (typeof name !== 'string') name = this.newName()
@@ -203,6 +211,15 @@ export class TeamDataManager extends DataManager<
     }
 
     if (typeof lastEdit !== 'number') lastEdit = Date.now()
+    if (!Array.isArray(teamTargets)) teamTargets = []
+    teamTargets = teamTargets.flatMap((target) =>
+      target &&
+      typeof target === 'object' &&
+      typeof target.name === 'string' &&
+      typeof target.expression === 'string'
+        ? [{ name: target.name.slice(0, 200), expression: target.expression }]
+        : []
+    )
 
     return {
       name,
@@ -210,6 +227,7 @@ export class TeamDataManager extends DataManager<
       enemyOverride,
       conditional,
       loadoutData,
+      teamTargets,
       lastEdit,
     }
   }

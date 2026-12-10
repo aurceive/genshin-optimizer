@@ -9,16 +9,50 @@ import type {
 import { isArtifactSetCombinationAllowed } from '@genshin-optimizer/gi/solver'
 import { getTeamDataCalc } from '../hooks/useTeamData'
 import { createTeamArtifactFilters } from './teamArtifactFilters'
+import {
+  evaluateTeamExpression,
+  parseTeamExpression,
+  type TeamExpression,
+  teamExpressionRefs,
+} from './teamExpression'
 
 export type TeamAssignment = Record<string, string[]>
 /** A named custom target of one team member. */
 export type TeamTarget = { teamCharId: string; customTarget: string }
+/**
+ * A team-level target: one member's custom target, or an expression over the
+ * members' custom targets (see `parseTeamExpression`).
+ */
+export type TeamTargetSpec = TeamTarget | { expression: string }
+
+export const isMemberTarget = (spec: TeamTargetSpec): spec is TeamTarget =>
+  'teamCharId' in spec
+
+/**
+ * Resolve a target against the team: its member targets (leaves) and, for an
+ * expression, the parsed expression. Throws on unknown members or targets.
+ */
+export function resolveTeamTargetSpec(
+  spec: TeamTargetSpec,
+  members: readonly { teamCharId: string; characterKey: string }[]
+): { leaves: TeamTarget[]; expression?: TeamExpression } {
+  if (isMemberTarget(spec)) return { leaves: [spec] }
+  const expression = parseTeamExpression(spec.expression)
+  const leaves = teamExpressionRefs(expression).map(({ character, target }) => {
+    const member = members.find(
+      ({ characterKey }) => characterKey === character
+    )
+    if (!member) throw new Error(`Unknown team member ${character}`)
+    return { teamCharId: member.teamCharId, customTarget: target }
+  })
+  return { leaves, expression }
+}
 
 export function createTeamCandidateEvaluator(
   database: ArtCharDatabase,
   teamId: string,
-  objective: TeamTarget,
-  constraints: { target: TeamTarget; minimum: number }[]
+  objective: TeamTargetSpec,
+  constraints: { target: TeamTargetSpec; minimum: number }[]
 ) {
   const team = database.teams.get(teamId)
   if (team?.loadoutData.length !== 4)
@@ -56,22 +90,28 @@ export function createTeamCandidateEvaluator(
     }
   })
 
-  const targets = [objective, ...constraints.map(({ target }) => target)].map(
-    (target) => {
-      const owner = internalMembers.find(
-        ({ teamCharId }) => teamCharId === target.teamCharId
-      )
-      if (!owner) throw new Error(`Unknown target member ${target.teamCharId}`)
-      const indices = owner.member.customMultiTargets.flatMap(
-        (custom, index) => (custom.name === target.customTarget ? [index] : [])
-      )
-      if (indices.length !== 1)
-        throw new Error(
-          `Expected exactly one custom target ${target.customTarget} for ${owner.teamCharId}`
-        )
-      return { ...target, owner, index: indices[0] }
-    }
+  const specs = [objective, ...constraints.map(({ target }) => target)].map(
+    (spec) => resolveTeamTargetSpec(spec, internalMembers)
   )
+  const leafKey = ({ teamCharId, customTarget }: TeamTarget) =>
+    JSON.stringify([teamCharId, customTarget])
+  const uniqueLeaves = new Map(
+    specs.flatMap(({ leaves }) => leaves.map((leaf) => [leafKey(leaf), leaf]))
+  )
+  const targets = [...uniqueLeaves.values()].map((target) => {
+    const owner = internalMembers.find(
+      ({ teamCharId }) => teamCharId === target.teamCharId
+    )
+    if (!owner) throw new Error(`Unknown target member ${target.teamCharId}`)
+    const indices = owner.member.customMultiTargets.flatMap((custom, index) =>
+      custom.name === target.customTarget ? [index] : []
+    )
+    if (indices.length !== 1)
+      throw new Error(
+        `Expected exactly one custom target ${target.customTarget} for ${owner.teamCharId}`
+      )
+    return { ...target, owner, index: indices[0] }
+  })
   constraints.forEach(({ minimum }) => {
     if (!Number.isFinite(minimum))
       throw new Error('Non-finite constraint minimum')
@@ -172,54 +212,87 @@ export function createTeamCandidateEvaluator(
         { art: assignment[teamCharId].map((id) => database.arts.get(id)!) },
       ])
     )
-    const values = targets.map(({ teamCharId, customTarget, owner, index }) => {
-      const teamData = getTeamDataCalc(
-        database,
-        teamId,
-        database.gender,
-        teamCharId,
-        0,
-        override
-      )
-      if (
-        !teamData ||
-        internalMembers.some(({ characterKey }) => !teamData[characterKey])
-      )
-        throw new Error('Calculator omitted a team member')
-      const calc = teamData[owner.characterKey]?.target
-      const node = calc?.data[0]?.display?.['custom']?.[index]
-      if (!calc || !node)
-        throw new Error(`Cannot resolve custom target ${customTarget}`)
-      const spec = owner.member.customMultiTargets[index]
-      const checkTarget = (target: CustomTarget) => {
-        const path = target.path.flatMap((step) =>
-          step === 'meta' ? [] : step === 'ops' ? ['operands'] : [step]
-        )
-        const candidate =
-          path[0] === 'teamBuff'
-            ? path[1] && objPathValue(calc.data[0].teamBuff, path[1].split(':'))
-            : objPathValue(calc.data[0].display, path)
-        if (
-          !candidate ||
-          typeof candidate !== 'object' ||
-          !('operation' in candidate)
-        )
-          throw new Error(
-            `Unresolved custom target path ${target.path.join('.')}`
+    const teamDataByMember = new Map<
+      string,
+      ReturnType<typeof getTeamDataCalc>
+    >()
+    const leafValues = targets.map(
+      ({ teamCharId, customTarget, owner, index }) => {
+        if (!teamDataByMember.has(teamCharId))
+          teamDataByMember.set(
+            teamCharId,
+            getTeamDataCalc(
+              database,
+              teamId,
+              database.gender,
+              teamCharId,
+              0,
+              override
+            )
           )
+        const teamData = teamDataByMember.get(teamCharId)
+        if (
+          !teamData ||
+          internalMembers.some(({ characterKey }) => !teamData[characterKey])
+        )
+          throw new Error('Calculator omitted a team member')
+        const calc = teamData[owner.characterKey]?.target
+        const node = calc?.data[0]?.display?.['custom']?.[index]
+        if (!calc || !node)
+          throw new Error(`Cannot resolve custom target ${customTarget}`)
+        const spec = owner.member.customMultiTargets[index]
+        const checkTarget = (target: CustomTarget) => {
+          const path = target.path.flatMap((step) =>
+            step === 'meta' ? [] : step === 'ops' ? ['operands'] : [step]
+          )
+          const candidate =
+            path[0] === 'teamBuff'
+              ? path[1] &&
+                objPathValue(calc.data[0].teamBuff, path[1].split(':'))
+              : objPathValue(calc.data[0].display, path)
+          if (
+            !candidate ||
+            typeof candidate !== 'object' ||
+            !('operation' in candidate)
+          )
+            throw new Error(
+              `Unresolved custom target path ${target.path.join('.')}`
+            )
+        }
+        if (spec.expression) {
+          for (const unit of [
+            ...spec.expression,
+            ...(spec.functions ?? []).flatMap((fn) => fn.expression),
+          ])
+            if (unit.type === 'target') checkTarget(unit.target)
+        } else spec.targets.forEach(checkTarget)
+        const value = calc.get(node).value
+        if (typeof value !== 'number' || !Number.isFinite(value))
+          throw new Error(`Non-finite or invalid custom target ${customTarget}`)
+        return value
       }
-      if (spec.expression) {
-        for (const unit of [
-          ...spec.expression,
-          ...(spec.functions ?? []).flatMap((fn) => fn.expression),
-        ])
-          if (unit.type === 'target') checkTarget(unit.target)
-      } else spec.targets.forEach(checkTarget)
-      const value = calc.get(node).value
-      if (typeof value !== 'number' || !Number.isFinite(value))
-        throw new Error(`Non-finite or invalid custom target ${customTarget}`)
-      return value
-    })
+    )
+    const leafValue = new Map(
+      targets.map((target, i) => [leafKey(target), leafValues[i]])
+    )
+    const values = specs.map(({ leaves, expression }) =>
+      expression
+        ? evaluateTeamExpression(expression, (character, customTarget) => {
+            const member = internalMembers.find(
+              ({ characterKey }) => characterKey === character
+            )!
+            return leafValue.get(
+              leafKey({ teamCharId: member.teamCharId, customTarget })
+            )!
+          })
+        : leafValue.get(leafKey(leaves[0]))!
+    )
+    if (
+      values.some(
+        (value) => typeof value !== 'number' || !Number.isFinite(value)
+      )
+    )
+      throw new Error('Team target expression is not a finite number')
     const constraintValues = values.slice(1)
     return {
       objective: values[0],

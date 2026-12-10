@@ -2,7 +2,7 @@ import type {
   ArtCharDatabase,
   TeamRegionCheckpoint,
 } from '@genshin-optimizer/gi/db'
-import type { TeamTarget } from './teamCandidate'
+import type { TeamTargetSpec } from './teamCandidate'
 import { runConstructiveTeamSearch } from './teamConstructiveSearch'
 import type {
   RegionSearchEvent,
@@ -13,8 +13,8 @@ import type {
 export async function* runPersistedConstructiveTeamSearch(
   database: ArtCharDatabase,
   teamId: string,
-  objective: TeamTarget,
-  constraints: { target: TeamTarget; minimum: number }[],
+  objective: TeamTargetSpec,
+  constraints: { target: TeamTargetSpec; minimum: number }[],
   options: {
     maxRegions: number
     progressEvery: number

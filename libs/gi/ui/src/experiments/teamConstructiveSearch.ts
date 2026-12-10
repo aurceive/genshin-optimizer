@@ -7,7 +7,11 @@ import {
   exclusionToAllowed,
   supportedArtifactSetDomains,
 } from '@genshin-optimizer/gi/solver'
-import { createTeamCandidateEvaluator, type TeamTarget } from './teamCandidate'
+import {
+  createTeamCandidateEvaluator,
+  resolveTeamTargetSpec,
+  type TeamTargetSpec,
+} from './teamCandidate'
 import { dominanceKept, inputDirections } from './teamDominance'
 import {
   artifactInputValues,
@@ -51,8 +55,8 @@ export type PreparedTeamSearch = {
 export async function* runConstructiveTeamSearch(
   database: ArtCharDatabase,
   teamId: string,
-  objective: TeamTarget,
-  constraints: { target: TeamTarget; minimum: number }[],
+  objective: TeamTargetSpec,
+  constraints: { target: TeamTargetSpec; minimum: number }[],
   options: Pick<
     RegionSearchOptions,
     | 'maxRegions'
@@ -82,8 +86,8 @@ export async function* runConstructiveTeamSearch(
 export async function prepareConstructiveTeamSearch(
   database: ArtCharDatabase,
   teamId: string,
-  objective: TeamTarget,
-  constraints: { target: TeamTarget; minimum: number }[]
+  objective: TeamTargetSpec,
+  constraints: { target: TeamTargetSpec; minimum: number }[]
 ): Promise<PreparedTeamSearch> {
   const algorithm = 'constructive-regions-v5'
   const good = database.exportGOOD()
@@ -134,6 +138,13 @@ export async function prepareConstructiveTeamSearch(
       },
     }
   }
+  const constrainedMembers = new Set(
+    constraints.flatMap(({ target }) =>
+      resolveTeamTargetSpec(target, evaluator.members).leaves.map(
+        ({ teamCharId }) => teamCharId
+      )
+    )
+  )
   const compiled = compileTeamTargets(snapshot, teamId, [
     objective,
     ...constraints.map(({ target }) => target),
@@ -185,9 +196,7 @@ export async function prepareConstructiveTeamSearch(
         member: teamCharId,
         slot: index,
         candidates: artifacts.map((art) => art.id),
-        priority: constraints.some(
-          ({ target }) => target.teamCharId === teamCharId
-        )
+        priority: constrainedMembers.has(teamCharId)
           ? 2
           : Object.keys(evaluator.setExclusions[teamCharId] ?? {}).length
             ? 1

@@ -92,6 +92,7 @@ import type {
   LoadoutDatum,
   LoadoutExportSetting,
   Team,
+  TeamMultiTarget,
 } from './TeamDataManager'
 import { defLoadoutExportSetting } from './TeamDataManager'
 import type {
@@ -155,6 +156,7 @@ export type {
   StoredTeamOptimizerCheckpoint,
   Team,
   TeamCharacter,
+  TeamMultiTarget,
   TeamRegionCheckpoint,
   UnitAddress,
 }

@@ -8,9 +8,13 @@ import { GOSource, type IGO, type ImportResult } from '../exim'
 
 const nonempty = z.string().min(1)
 const count = z.number().int().nonnegative().safe()
-const targetSchema = z
-  .object({ teamCharId: nonempty, customTarget: nonempty })
-  .strict()
+/** A member's custom target, or a team expression over them. */
+const targetSchema = z.union([
+  z.object({ teamCharId: nonempty, customTarget: nonempty }).strict(),
+  z.object({ expression: nonempty }).strict(),
+])
+const memberOf = (target: z.infer<typeof targetSchema>) =>
+  'teamCharId' in target ? target.teamCharId : undefined
 const regionStateSchema = z
   .object({
     domains: nonempty,
@@ -113,10 +117,9 @@ const regionCheckpointSchema = z
       assignments.length === 4 &&
       new Set(ids).size === ids.length &&
       state.best.evaluation.constraints.length === config.constraints.length &&
-      config.objective.teamCharId in state.best.assignment &&
-      config.constraints.every(
-        ({ target }) => target.teamCharId in state.best!.assignment
-      )
+      [config.objective, ...config.constraints.map(({ target }) => target)]
+        .map(memberOf)
+        .every((id) => id === undefined || id in state.best!.assignment)
     )
   })
 
