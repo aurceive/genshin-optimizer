@@ -12,8 +12,8 @@ const memberIds = ['teamChar_1', 'teamChar_2', 'teamChar_3', 'teamChar_4']
 type RunningCheckpoint = Exclude<TeamRegionCheckpoint, { status: 'failed' }>
 
 const checkpoint = (): RunningCheckpoint => ({
-  version: 5,
-  algorithm: 'constructive-regions-v4',
+  version: 6,
+  algorithm: 'constructive-regions-v5',
   teamId: 'team_1',
   config: {
     objective,
@@ -125,8 +125,8 @@ describe('TeamOptimizerCheckpointDataManager', () => {
       state: { ...base.state, ...state },
     })
     const invalidValues: unknown[] = [
-      { ...base, version: 4 },
-      { ...base, algorithm: 'constructive-regions-v3' },
+      { ...base, version: 5 },
+      { ...base, algorithm: 'constructive-regions-v4' },
       { ...base, teamId: '' },
       withState({ accounting: undefined }),
       withState({

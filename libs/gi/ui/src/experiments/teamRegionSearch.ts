@@ -19,6 +19,8 @@ export type RegionSearchCounts = {
   matchingPrunedItems?: number
   setPrunedItems?: number
   groupSplits?: number
+  boundRejected?: number
+  boundPrunedItems?: number
 }
 
 export type RegionSearchState = {
@@ -45,6 +47,7 @@ export type RegionSearchMetrics = {
   matchingMs: number
   setsMs: number
   verificationMs: number
+  boundMs: number
   totalCartesian: string
   frontierCartesian: string
   frontierRegions: number
@@ -57,6 +60,7 @@ export function createRegionSearchMetrics(): RegionSearchMetrics {
     matchingMs: 0,
     setsMs: 0,
     verificationMs: 0,
+    boundMs: 0,
     totalCartesian: '0',
     frontierCartesian: '0',
     frontierRegions: 0,
@@ -75,10 +79,24 @@ export type RegionSearchOptions = {
     domains: readonly (readonly string[])[]
   ) => readonly (readonly string[])[] | undefined
   propagateAllDifferent?: boolean
+  /**
+   * Optional numeric propagation. Must keep every choice that can complete to
+   * a feasible team whose objective exceeds the incumbent by more than the
+   * caller's tolerance; returning undefined excludes the whole region.
+   */
+  propagateBound?: (
+    domains: readonly (readonly string[])[],
+    incumbent: number | undefined
+  ) => readonly (readonly string[])[] | undefined
   adaptiveVariableOrdering?: boolean
   trackCartesian?: boolean
   /** Caller proves that omitted initial points cannot form a valid team. */
   initialFrontier?: readonly SearchRegion[]
+  /** Orders branches only; it must return one of the offered variables. */
+  selectVariable?: (
+    domains: readonly (readonly string[])[],
+    offered: readonly number[]
+  ) => number
   /** Orders branches only; it must return an item in the selected domain. */
   selectCandidate?: (
     domains: readonly (readonly string[])[],
@@ -189,6 +207,9 @@ export async function* searchTeamRegions(
           ...(options.propagateAllDifferent || options.propagateSets
             ? { matchingPrunedItems: 0, setPrunedItems: 0, groupSplits: 0 }
             : {}),
+          ...(options.propagateBound
+            ? { boundRejected: 0, boundPrunedItems: 0 }
+            : {}),
         },
         ...(options.trackCartesian && {
           accounting: {
@@ -290,9 +311,8 @@ export async function* searchTeamRegions(
           .slice(start, end)
           .filter((id) => end - start === 1 || !fixed.has(id))
     )
-    let rejected: 'incompatible' | 'setRejected' | undefined = duplicate
-      ? 'incompatible'
-      : undefined
+    let rejected: 'incompatible' | 'setRejected' | 'boundRejected' | undefined =
+      duplicate ? 'incompatible' : undefined
     while (!rejected) {
       const previousSizes = available.map((domain) => domain.length)
       const matchingStarted = options.metrics ? performance.now() : 0
@@ -364,11 +384,45 @@ export async function* searchTeamRegions(
           return available[i].filter((id) => keep.has(id))
         })
       }
+      if (options.propagateBound) {
+        const boundStarted = options.metrics ? performance.now() : 0
+        const supported = options.propagateBound(
+          available,
+          state.best?.evaluation.objective
+        )
+        if (options.metrics)
+          options.metrics.boundMs += performance.now() - boundStarted
+        if (!supported || supported.some((domain) => !domain.length)) {
+          rejected = 'boundRejected'
+          break
+        }
+        if (supported.length !== available.length)
+          throw new Error(
+            'Bound propagation returned the wrong number of domains'
+          )
+        const pruned = supported.map((domain, i) => {
+          const keep = new Set(domain)
+          const before = new Set(available[i])
+          if (
+            keep.size !== domain.length ||
+            domain.some((id) => !before.has(id))
+          )
+            throw new Error('Bound propagation returned an invalid domain')
+          return available[i].filter((id) => keep.has(id))
+        })
+        state.counts.boundPrunedItems =
+          (state.counts.boundPrunedItems ?? 0) +
+          available.reduce(
+            (total, domain, i) => total + domain.length - pruned[i].length,
+            0
+          )
+        available = pruned
+      }
       if (available.every((domain, i) => domain.length === previousSizes[i]))
         break
     }
     if (rejected) {
-      state.counts[rejected]++
+      state.counts[rejected] = (state.counts[rejected] ?? 0) + 1
       closeRegion('excluded', space.regionSize(region))
     } else {
       const competition = options.adaptiveVariableOrdering
@@ -399,7 +453,13 @@ export async function* searchTeamRegions(
       })
       if (grouped.length) choices = grouped
       if (choices.length) {
-        const i = choices[0].i
+        let i = choices[0].i
+        if (options.selectVariable && choices.length > 1) {
+          const offered = choices.map((choice) => choice.i)
+          i = options.selectVariable(available, offered)
+          if (!offered.includes(i))
+            throw new Error('Variable selector returned an invalid variable')
+        }
         const [start, end] = region[i]
         let choice: number
         if (options.selectCandidate) {

@@ -63,7 +63,7 @@ export default function ConstructiveTeamOptimizer({
   const savedRuns = database.teamOptimizerCheckpoints.entries
     .filter(
       (entry): entry is [string, TeamRegionCheckpoint] =>
-        entry[1].teamId === teamId && entry[1].version === 5
+        entry[1].teamId === teamId && entry[1].version === 6
     )
     .sort((a, b) => b[1].timestamp - a[1].timestamp)
   const saved = savedRuns.find(([id]) => id === selectedRunId) ?? savedRuns[0]

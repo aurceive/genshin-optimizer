@@ -27,18 +27,18 @@ export async function* runPersistedConstructiveTeamSearch(
   const saved = options.resumeId
     ? database.teamOptimizerCheckpoints.get(options.resumeId)
     : undefined
-  if (options.resumeId && saved?.version !== 5)
+  if (options.resumeId && saved?.version !== 6)
     throw new Error('Constructive search checkpoint not found')
   if (
     saved &&
-    (saved.version !== 5 ||
+    (saved.version !== 6 ||
       saved.teamId !== teamId ||
       JSON.stringify(saved.config) !==
         JSON.stringify({ objective, constraints }))
   )
     throw new Error('Saved search does not match the requested settings')
-  const previous = saved?.version === 5 ? saved : undefined
-  const algorithm = 'constructive-regions-v4' as const
+  const previous = saved?.version === 6 ? saved : undefined
+  const algorithm = 'constructive-regions-v5' as const
   const started = performance.now()
   let runId = options.resumeId
   let last: RegionSearchEvent['state'] | undefined = previous?.state
@@ -50,7 +50,7 @@ export async function* runPersistedConstructiveTeamSearch(
     failureMessage?: string
   ): string {
     const common = {
-      version: 5 as const,
+      version: 6 as const,
       teamId,
       algorithm,
       config: { objective, constraints },

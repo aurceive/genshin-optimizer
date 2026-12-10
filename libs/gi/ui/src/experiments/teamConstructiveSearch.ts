@@ -7,11 +7,13 @@ import {
   supportedArtifactSetDomains,
 } from '@genshin-optimizer/gi/solver'
 import { createTeamCandidateEvaluator, type TeamTarget } from './teamCandidate'
+import { dominanceKept, inputDirections } from './teamDominance'
 import {
   artifactInputValues,
   compileTeamTargets,
   instantiateCompiled,
 } from './teamExactExport'
+import { compileIntervalTargets, createRegionBound } from './teamIntervalBound'
 import {
   type RegionSearchOptions,
   type RegionVariable,
@@ -39,7 +41,7 @@ export async function* runConstructiveTeamSearch(
   >
 ) {
   const preparationStarted = options.metrics ? performance.now() : 0
-  const algorithm = 'constructive-regions-v4'
+  const algorithm = 'constructive-regions-v5'
   const good = database.exportGOOD()
   delete good.teamOptimizerCheckpoints
   const snapshot = new ArtCharDatabase(database.dbIndex, new SandboxStorage({}))
@@ -249,38 +251,120 @@ export async function* runConstructiveTeamSearch(
     ].sort((a, b) => a.id.localeCompare(b.id))
     return new Map(original.map((artifact, j) => [artifact.id, values[j]]))
   })
-  function selectCandidate(domains: readonly (readonly string[])[], i: number) {
-    const inputs = new Float64Array(compiled.keys.length)
-    domains.forEach((domain, j) => {
-      const values = contributionsById[j].get(domain[0])
-      if (!values) throw new Error('Missing candidate contribution')
-      for (const [index, value] of values) inputs[index] += value
-    })
-    const original = contributionsById[i].get(domains[i][0])
-    if (!original) throw new Error('Missing candidate contribution')
-    let best: { id: string; deficit: number; objective: number } | undefined
-    for (const id of domains[i]) {
-      const values = contributionsById[i].get(id)
-      if (!values) throw new Error('Missing candidate contribution')
-      const adjusted = new Float64Array(inputs)
-      for (const [index, value] of original) adjusted[index] -= value
-      for (const [index, value] of values) adjusted[index] += value
-      const result = evaluateTargets(adjusted)
-      const deficit = constraints.reduce(
-        (sum, { minimum }, k) =>
-          sum +
-          Math.max(0, minimum - result[k + 1]) / Math.max(1, Math.abs(minimum)),
-        0
+  const dense = contributionsById.map(
+    (byId) =>
+      new Map(
+        [...byId].map(([id, values]) => {
+          const vector = new Float64Array(compiled.keys.length)
+          for (const [index, value] of values) vector[index] += value
+          return [id, vector] as const
+        })
       )
-      if (
-        !best ||
-        deficit < best.deficit ||
-        (deficit === best.deficit && result[0] > best.objective)
-      )
-        best = { id, deficit, objective: result[0] }
+  )
+  // Sound k-dominance: directions hold on the box of all reachable inputs.
+  const boxLo = new Float64Array(compiled.keys.length)
+  const boxHi = new Float64Array(compiled.keys.length)
+  variables.forEach((variable, i) => {
+    for (let k = 0; k < compiled.keys.length; k++) {
+      let low = Number.POSITIVE_INFINITY
+      let high = Number.NEGATIVE_INFINITY
+      for (const id of variable.candidates) {
+        const value = dense[i].get(id)![k]
+        if (value < low) low = value
+        if (value > high) high = value
+      }
+      boxLo[k] += low
+      boxHi[k] += high
     }
-    if (!best) throw new Error('Cannot select from an empty domain')
-    return best.id
+  })
+  const directions = inputDirections(
+    compiled.nodes,
+    compiled.keys,
+    boxLo,
+    boxHi
+  )
+  const keptCounts = variables.map((variable, i) => {
+    const kept = dominanceKept({
+      candidates: variable.candidates,
+      vector: (id) => dense[i].get(id)!,
+      // Set counts that the targets read are part of the vector. Without set
+      // rules, other sets are interchangeable; otherwise keep the same set.
+      group: Object.keys(evaluator.setExclusions[variable.member] ?? {}).length
+        ? setFor
+        : () => '',
+      directions,
+      required: evaluator.members.length,
+    })
+    const order = [
+      ...variable.candidates.filter((id) => kept.has(id)),
+      ...variable.candidates.filter((id) => !kept.has(id)),
+    ]
+    const groupOf = new Map(
+      variable.candidates.map((id, j) => [id, variable.groups![j]])
+    )
+    variable.candidates = order
+    variable.groups = order.map((id) => groupOf.get(id)!)
+    return kept.size
+  })
+  // Dominated candidates sit after the kept ones, outside every initial region.
+  const initialFrontier = requiredFourPieceFrontier(
+    variables.map((variable, i) => ({
+      ...variable,
+      candidates: variable.candidates.slice(0, keptCounts[i]),
+      groups: variable.groups!.slice(0, keptCounts[i]),
+    })),
+    requiredByMember
+  )
+  const bound = createRegionBound({
+    intervals: compileIntervalTargets(compiled.nodes, keyIndex),
+    inputCount: compiled.keys.length,
+    contribution: (i, id) => {
+      const vector = dense[i].get(id)
+      if (!vector) throw new Error('Missing candidate contribution')
+      return vector
+    },
+    minima: constraints.map(({ minimum }) => minimum),
+  })
+  // Branch where the bound discriminates most: the variable whose candidates'
+  // objective bounds spread widest, so the rest of its domain tightens soonest.
+  function selectVariable(
+    domains: readonly (readonly string[])[],
+    offered: readonly number[]
+  ) {
+    let best = offered[0]
+    let bestSpread = Number.NEGATIVE_INFINITY
+    for (const i of offered) {
+      let high = Number.NEGATIVE_INFINITY
+      let low = Number.POSITIVE_INFINITY
+      for (const value of bound.upperBounds(domains, i).values()) {
+        if (value > high) high = value
+        if (value < low) low = value
+      }
+      const spread = high - low
+      if (spread > bestSpread) {
+        best = i
+        bestSpread = spread
+      }
+    }
+    return best
+  }
+  // Best-first: the candidate with the highest objective bound; ties keep the
+  // static order, which ranks candidates at a reference point from the domains.
+  function selectCandidate(domains: readonly (readonly string[])[], i: number) {
+    const bounds = bound.upperBounds(domains, i)
+    let best: string | undefined
+    let bestBound = Number.NEGATIVE_INFINITY
+    for (const id of domains[i]) {
+      const value = bounds.get(id)!
+      const score = Number.isNaN(value) ? Number.POSITIVE_INFINITY : value
+      if (best === undefined || score > bestBound) {
+        best = id
+        bestBound = score
+      }
+    }
+    if (best === undefined)
+      throw new Error('Cannot select from an empty domain')
+    return best
   }
   function setsPossible(domains: readonly (readonly string[])[]): boolean {
     return evaluator.members.every(({ teamCharId }, memberIndex) => {
@@ -355,10 +439,12 @@ export async function* runConstructiveTeamSearch(
     setsPossible,
     propagateAllDifferent: true,
     propagateSets,
+    propagateBound: bound.propagate,
     adaptiveVariableOrdering: true,
+    selectVariable,
     selectCandidate,
     trackCartesian: true,
-    initialFrontier: requiredFourPieceFrontier(variables, requiredByMember),
+    initialFrontier,
     verify: evaluator.evaluate,
   })
 }

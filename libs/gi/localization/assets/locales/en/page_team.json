@@ -96,11 +96,11 @@
   },
   "constructiveTeamOptimizer": {
     "title": "Experimental constructive team optimizer",
-    "notice": "Constructs teams from the inventory without starting from equipped builds. Published results are verified, but are not proven optimal. Weapons and team settings are fixed.",
+    "notice": "Constructs teams from the inventory without starting from equipped builds and prunes regions with proven bounds. Published results are verified; an exhausted search proves the best result optimal up to a relative tolerance of 1e-9. Weapons and team settings are fixed.",
     "budget": "Maximum regions per run",
     "cartesianNotice": "Cartesian assignments (not a count of valid teams):",
     "checked": "Checked",
-    "excluded": "Structurally excluded",
+    "excluded": "Excluded (structure, dominance or bounds)",
     "remaining": "Remaining",
     "total": "Total",
     "start": "Start from inventory",
@@ -112,7 +112,7 @@
     "snapshotNotice": "Results refer to the search snapshot. Artifacts shown reflect the current database; resuming checks the search inputs.",
     "statuses": {
       "running": "Running when last saved",
-      "exhausted": "Frontier exhausted (experimental, not a proof)",
+      "exhausted": "Search exhausted: no feasible team is better",
       "budget": "Region budget reached",
       "cancelled": "Stopped",
       "failed": "Failed"

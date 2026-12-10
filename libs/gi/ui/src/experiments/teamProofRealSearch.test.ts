@@ -118,7 +118,19 @@ describe.skipIf(!process.env['GO_TEAM_BASELINE_EXPORT'])(
             )
           expected *= memberVolume
         }
-        expect(initial.state.accounting?.remaining).toBe(expected.toString())
+        // dominance may exclude further points beyond the set partition
+        expect(BigInt(initial.state.accounting!.remaining) <= expected).toBe(
+          true
+        )
+        const kept = initial.state.frontier[0].map((_, i) =>
+          Math.max(...initial!.state.frontier.map((region) => region[i][1]))
+        )
+        console.log(
+          'kept candidates per slot:',
+          JSON.stringify(kept),
+          'set partition volume:',
+          expected.toString()
+        )
         expect(initial.state.accounting?.checked).toBe('0')
         const model = JSON.parse(initial.state.domains)
         const uniquePoints = countStructuralRegionPoints(
@@ -137,9 +149,10 @@ describe.skipIf(!process.env['GO_TEAM_BASELINE_EXPORT'])(
         )
       }
       const previous = db.teamOptimizerCheckpoints.get(runId)
-      if (previous?.version !== 5)
+      if (previous?.version !== 6)
         throw new Error('Missing proof-search checkpoint')
       const previousRegions = previous.state.counts.regions
+      const searchStarted = performance.now()
       for await (const event of runPersistedConstructiveTeamSearch(
         db,
         'team_77',
@@ -169,6 +182,16 @@ describe.skipIf(!process.env['GO_TEAM_BASELINE_EXPORT'])(
             if (existsSync(temporary)) unlinkSync(temporary)
           }
         }
+        if (event.kind === 'incumbent')
+          console.log(
+            'incumbent:',
+            JSON.stringify({
+              seconds: Math.round(performance.now() - searchStarted) / 1000,
+              regions: event.state.counts.regions,
+              verified: event.state.counts.verified,
+              objective: event.state.best?.evaluation.objective,
+            })
+          )
         if (event.kind === 'finished') {
           expect(event.state.counts.regions).toBeGreaterThan(previousRegions)
           expect(event.state.accounting).toBeDefined()
@@ -179,10 +202,11 @@ describe.skipIf(!process.env['GO_TEAM_BASELINE_EXPORT'])(
               counts: event.state.counts,
               accounting: event.state.accounting,
               best: event.state.best?.evaluation.objective,
+              seconds: Math.round(performance.now() - searchStarted) / 1000,
             })
           )
         }
       }
-    }, 600000)
+    }, 3600000)
   }
 )

@@ -26,6 +26,8 @@ const regionStateSchema = z
         matchingPrunedItems: count.optional(),
         setPrunedItems: count.optional(),
         groupSplits: count.optional(),
+        boundRejected: count.optional(),
+        boundPrunedItems: count.optional(),
       })
       .strict(),
     accounting: z
@@ -57,9 +59,9 @@ const regionStateSchema = z
   .strict()
 
 const regionFields = {
-  version: z.literal(5),
+  version: z.literal(6),
   teamId: nonempty,
-  algorithm: z.literal('constructive-regions-v4'),
+  algorithm: z.literal('constructive-regions-v5'),
   config: z
     .object({
       objective: targetSchema,
