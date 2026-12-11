@@ -79,6 +79,29 @@ describe('TeamOptimizerCheckpointDataManager', () => {
     ).toBe(false)
   })
 
+  it('prunes the oldest saved searches to fit the storage budget', () => {
+    const storage = createTestSandboxStorage()
+    const db = new ArtCharDatabase(1, storage)
+    const ids = [1, 2, 3, 4].map(
+      (n) => db.teamOptimizerCheckpoints.new({ ...checkpoint(), timestamp: n })!
+    )
+    const size = db.teamOptimizerCheckpoints.storedSize(ids[0])
+    expect(size).toBeGreaterThan(0)
+    // room for two runs plus a reserve: the two newest stay
+    expect(
+      db.teamOptimizerCheckpoints.prune(undefined, 10, 2 * size + 10)
+    ).toEqual([ids[1], ids[0]])
+    expect([...db.teamOptimizerCheckpoints.keys].sort()).toEqual(
+      [ids[2], ids[3]].sort()
+    )
+    // the kept run survives even when it is the oldest; the count limit applies
+    expect(db.teamOptimizerCheckpoints.prune(ids[2], 0, 1e9, 1)).toEqual([
+      ids[3],
+    ])
+    expect(db.teamOptimizerCheckpoints.keys).toEqual([ids[2]])
+    expect(storage.getString(ids[3])).toBeUndefined()
+  })
+
   it('accepts team expression targets and round-trips them', () => {
     const storage = createTestSandboxStorage()
     const db = new ArtCharDatabase(1, storage)

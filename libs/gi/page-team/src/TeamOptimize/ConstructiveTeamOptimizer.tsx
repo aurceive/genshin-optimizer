@@ -1,3 +1,4 @@
+import { useDataManagerEntries } from '@genshin-optimizer/common/database-ui'
 import { CardThemed } from '@genshin-optimizer/common/ui'
 import { allArtifactSlotKeys } from '@genshin-optimizer/gi/consts'
 import type { TeamRegionCheckpoint } from '@genshin-optimizer/gi/db'
@@ -92,6 +93,11 @@ export default function ConstructiveTeamOptimizer({
   const [running, setRunning] = useState(false)
   const abort = useRef<AbortController>()
   const mounted = useRef(true)
+  // Saved searches from earlier versions were never removed; bring them
+  // within the storage budget so the rest of the database can still save.
+  useEffect(() => {
+    database.teamOptimizerCheckpoints.prune()
+  }, [database])
   useEffect(() => {
     mounted.current = true
     return () => {
@@ -99,7 +105,7 @@ export default function ConstructiveTeamOptimizer({
       abort.current?.abort()
     }
   }, [])
-  const savedRuns = database.teamOptimizerCheckpoints.entries
+  const savedRuns = useDataManagerEntries(database.teamOptimizerCheckpoints)
     .filter(
       (entry): entry is [string, TeamRegionCheckpoint] =>
         entry[1].teamId === teamId && entry[1].version === 6
@@ -318,28 +324,49 @@ export default function ConstructiveTeamOptimizer({
                 type="number"
               />
               {savedRuns.length > 0 && (
-                <TextField
-                  select
-                  size="small"
-                  label={t('constructiveTeamOptimizer.savedRun')}
-                  value={saved?.[0] ?? ''}
-                  disabled={running}
-                  onChange={(e) => {
-                    setSelectedRunId(e.target.value)
-                    setEvent(undefined)
-                  }}
-                >
-                  {savedRuns.map(([id, checkpoint]) => (
-                    <MenuItem key={id} value={id}>
-                      {new Date(checkpoint.timestamp).toLocaleString()} —{' '}
-                      {label(checkpoint.config.objective)} (
-                      {t(
-                        `constructiveTeamOptimizer.statuses.${checkpoint.status}`
-                      )}
-                      )
-                    </MenuItem>
-                  ))}
-                </TextField>
+                <Box display="flex" gap={1} alignItems="center">
+                  <TextField
+                    select
+                    fullWidth
+                    size="small"
+                    label={t('constructiveTeamOptimizer.savedRun')}
+                    value={saved?.[0] ?? ''}
+                    disabled={running}
+                    onChange={(e) => {
+                      setSelectedRunId(e.target.value)
+                      setEvent(undefined)
+                    }}
+                  >
+                    {savedRuns.map(([id, checkpoint]) => (
+                      <MenuItem key={id} value={id}>
+                        {new Date(checkpoint.timestamp).toLocaleString()} —{' '}
+                        {label(checkpoint.config.objective)} (
+                        {t(
+                          `constructiveTeamOptimizer.statuses.${checkpoint.status}`
+                        )}
+                        ,{' '}
+                        {Math.ceil(
+                          database.teamOptimizerCheckpoints.storedSize(id) /
+                            1024
+                        )}{' '}
+                        KB)
+                      </MenuItem>
+                    ))}
+                  </TextField>
+                  <IconButton
+                    color="error"
+                    title={t('constructiveTeamOptimizer.deleteRun')}
+                    disabled={running || !saved}
+                    onClick={() => {
+                      if (!saved) return
+                      database.teamOptimizerCheckpoints.remove(saved[0])
+                      setSelectedRunId('')
+                      setEvent(undefined)
+                    }}
+                  >
+                    <DeleteForeverIcon />
+                  </IconButton>
+                </Box>
               )}
             </CardContent>
           </CardThemed>

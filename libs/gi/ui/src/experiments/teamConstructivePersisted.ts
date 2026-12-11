@@ -63,12 +63,22 @@ export async function* runPersistedConstructiveTeamSearch(
       if (!failureMessage) throw new Error('Failure message is required')
       checkpoint = { ...common, status, failureMessage }
     } else checkpoint = { ...common, status, failureMessage: undefined }
-    if (!runId) {
-      runId = database.teamOptimizerCheckpoints.new(checkpoint)
-      if (!runId)
-        throw new Error('Failed to create constructive search checkpoint')
-    } else if (!database.teamOptimizerCheckpoints.set(runId, checkpoint)) {
-      throw new Error('Failed to update constructive search checkpoint')
+    const checkpoints = database.teamOptimizerCheckpoints
+    checkpoints.prune(runId, JSON.stringify(checkpoint).length)
+    try {
+      if (!runId) {
+        runId = checkpoints.new(checkpoint)
+        if (!runId)
+          throw new Error('Failed to create constructive search checkpoint')
+      } else if (!checkpoints.set(runId, checkpoint)) {
+        throw new Error('Failed to update constructive search checkpoint')
+      }
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'QuotaExceededError')
+        throw new Error(
+          'Browser storage is full: the search could not be saved. Delete saved searches or free space in the database.'
+        )
+      throw error
     }
     return runId
   }

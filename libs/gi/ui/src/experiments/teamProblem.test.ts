@@ -117,6 +117,8 @@ describe.skipIf(!problemPath)('exported team problem', () => {
             ? best.evaluation.objective / current.objective - 1
             : undefined,
         seconds: (performance.now() - started) / 1000,
+        frontier: last?.state.frontier.length,
+        stateChars: last ? JSON.stringify(last.state).length : undefined,
       })
     )
   }, 3600000)

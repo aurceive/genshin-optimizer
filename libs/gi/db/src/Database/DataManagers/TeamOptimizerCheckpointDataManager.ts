@@ -129,6 +129,14 @@ export type StoredTeamOptimizerCheckpoint = TeamRegionCheckpoint
 
 const storedCheckpointSchema = regionCheckpointSchema
 
+/**
+ * Saved searches share the browser's ~5 MB localStorage with the whole database.
+ * When it fills up, every later save in the app fails, so saved searches are
+ * kept within this budget (in characters) and count; the oldest go first.
+ */
+export const TEAM_CHECKPOINT_STORAGE_BUDGET = 1_000_000
+export const TEAM_CHECKPOINT_MAX_RUNS = 8
+
 const storagePrefix = 'teamOptimizerCheckpoint_'
 const idPattern = /^teamOptimizerCheckpoint_\d+$/
 
@@ -163,6 +171,41 @@ export class TeamOptimizerCheckpointDataManager extends DataManager<
     if ('error' in result)
       throw new Error(`Invalid checkpoint ${key}: ${result.error}`)
     return result.value
+  }
+
+  /** Characters this saved search occupies in storage. */
+  storedSize(key: string): number {
+    return this.database.storage.getString(key)?.length ?? 0
+  }
+
+  /**
+   * Removes the oldest saved searches until the rest, plus `reserve` characters
+   * for a search about to be written, fit the storage budget. `keep` is never
+   * removed. Returns the removed IDs.
+   */
+  prune(
+    keep?: string,
+    reserve = 0,
+    budget = TEAM_CHECKPOINT_STORAGE_BUDGET,
+    maxRuns = TEAM_CHECKPOINT_MAX_RUNS
+  ): string[] {
+    const others = this.entries
+      .filter(([id]) => id !== keep)
+      .sort((a, b) => b[1].timestamp - a[1].timestamp)
+    let used = reserve
+    let runs = keep === undefined ? 0 : 1
+    const removed: string[] = []
+    for (const [id] of others) {
+      const size = this.storedSize(id)
+      if (used + size <= budget && runs < maxRuns) {
+        used += size
+        runs++
+      } else {
+        this.remove(id)
+        removed.push(id)
+      }
+    }
+    return removed
   }
 
   /** Invalid entries remain in storage and can be inspected or recovered by the caller. */

@@ -106,6 +106,7 @@
     "start": "Start from inventory",
     "resume": "Resume saved frontier",
     "savedRun": "Saved search",
+    "deleteRun": "Delete this saved search",
     "invalidSettings": "Choose an objective, a target and a minimum for every constraint, and a positive region budget.",
     "regions": "Regions visited",
     "noSolution": "No feasible solution found yet.",
