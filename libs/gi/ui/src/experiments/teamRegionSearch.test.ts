@@ -220,7 +220,7 @@ describe('constructive region search', () => {
       verify: () => ({ objective: 4, constraints: [2], feasible: true }),
       onVerified: (assignment, evaluation) => {
         observed++
-        assignment.a[0] = 'changed'
+        assignment['a'][0] = 'changed'
         evaluation.constraints[0] = 0
       },
       maxRegions: 1,
@@ -379,7 +379,7 @@ describe('constructive region search', () => {
       ],
       setsPossible: () => true,
       verify: (assignment) => {
-        visited.add(assignment.a[0])
+        visited.add(assignment['a'][0])
         return { objective: 1, constraints: [], feasible: true }
       },
       maxRegions: 300,

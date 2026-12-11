@@ -133,7 +133,7 @@ export async function prepareConstructiveTeamSearch(
           exclusions: evaluator.setExclusions,
         }),
         setsPossible: () => true,
-        verify: evaluator.evaluate,
+        verify: (assignment) => evaluator.evaluate(assignment),
         trackCartesian: true,
       },
     }
@@ -577,7 +577,7 @@ export async function prepareConstructiveTeamSearch(
       selectCandidate,
       trackCartesian: true,
       initialFrontier,
-      verify: evaluator.evaluate,
+      verify: (assignment) => evaluator.evaluate(assignment),
     },
   }
 }

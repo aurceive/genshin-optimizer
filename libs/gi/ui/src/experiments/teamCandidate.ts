@@ -202,8 +202,9 @@ export function createTeamCandidateEvaluator(
     return violations
   }
 
-  function evaluate(assignment: TeamAssignment) {
-    const violations = check(assignment)
+  /** `unchecked` skips the feasibility check (to compare formulas on any team). */
+  function evaluate(assignment: TeamAssignment, unchecked = false) {
+    const violations = unchecked ? [] : check(assignment)
     if (violations.length)
       throw new Error(`Invalid assignment: ${violations.join('; ')}`)
     const override = Object.fromEntries(
