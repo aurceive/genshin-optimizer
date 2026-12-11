@@ -108,6 +108,12 @@ export type RegionSearchOptions = {
     evaluation: SearchEvaluation
   ) => void
   verify: (assignment: SearchAssignment) => SearchEvaluation
+  /**
+   * Teams proposed by a heuristic (e.g. local search). Each is verified; a
+   * feasible one better than the current best becomes the incumbent before
+   * the first region, so bounds prune with it from the start.
+   */
+  seeds?: readonly SearchAssignment[]
   maxRegions: number
   progressEvery: number
   signal?: AbortSignal
@@ -282,6 +288,26 @@ export async function* searchTeamRegions(
         JSON.stringify(state.best.evaluation.constraints)
     )
       throw new Error('Saved best solution did not verify')
+  }
+  for (const seed of options.seeds ?? []) {
+    const verificationStarted = options.metrics ? performance.now() : 0
+    const evaluation = options.verify(seed)
+    if (options.metrics)
+      options.metrics.verificationMs += performance.now() - verificationStarted
+    if (
+      evaluation.feasible &&
+      Number.isFinite(evaluation.objective) &&
+      (!state.best || evaluation.objective > state.best.evaluation.objective)
+    ) {
+      state.best = {
+        assignment: Object.fromEntries(
+          Object.entries(seed).map(([id, arts]) => [id, [...arts]])
+        ),
+        evaluation: { ...evaluation, constraints: [...evaluation.constraints] },
+      }
+      measureFrontier()
+      yield { kind: 'incumbent', state: copyState(state) }
+    }
   }
 
   let processed = 0

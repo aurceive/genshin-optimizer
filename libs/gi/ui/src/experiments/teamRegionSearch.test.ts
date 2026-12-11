@@ -278,6 +278,42 @@ describe('constructive region search', () => {
     expect(events.at(-1)?.state.counts.verified).toBe(3)
   })
 
+  it('starts from a verified seed and ignores infeasible or worse ones', async () => {
+    const verify = (assignment: Record<string, string[]>) => {
+      const ids = ['a', 'b', 'c'].map((member) => assignment[member][0])
+      return {
+        objective: ids[0] === 'z' ? 2 : 1,
+        constraints: [],
+        feasible: ids[0] !== 'x',
+      }
+    }
+    const events = await run({
+      variables,
+      setsPossible: () => true,
+      verify,
+      seeds: [
+        { a: ['x'], b: ['y'], c: ['z'] }, // infeasible
+        { a: ['z'], b: ['x'], c: ['y'] },
+        { a: ['y'], b: ['x'], c: ['z'] }, // worse
+      ],
+      maxRegions: 100,
+      progressEvery: 100,
+    })
+    const incumbents = events.filter((e) => e.kind === 'incumbent')
+    // the seed is the first incumbent; the search finds nothing better
+    expect(incumbents.map((e) => e.state.best?.evaluation.objective)).toEqual([
+      2,
+    ])
+    expect(incumbents[0].state.counts.regions).toBe(0)
+    expect(events.at(-1)?.state.best?.assignment).toEqual({
+      a: ['z'],
+      b: ['x'],
+      c: ['y'],
+    })
+    // seeds do not count as covered points
+    expect(events.at(-1)?.state.counts.verified).toBe(3)
+  })
+
   it('detects an impossible matching even when every domain is nonempty', async () => {
     const events = await run({
       variables: variables.map((v) => ({ ...v, candidates: ['x', 'y'] })),

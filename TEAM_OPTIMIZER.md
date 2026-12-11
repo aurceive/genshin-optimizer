@@ -313,7 +313,10 @@ Deepwood-предмет. «Встряска с починкой» — участ
   должен стартовать с допустимого отряда или чинить старт.
 - Спуск по участникам застревает, когда улучшение требует обмена сетами
   между двумя участниками; «встряска с починкой» дешёвый способ выйти из
-  таких ловушек и должна войти в движок как фаза улучшения рекорда.
+  таких ловушек. Теперь это фаза конструктивного поиска
+  ([`teamLocalSearch.ts`](libs/gi/ui/src/experiments/teamLocalSearch.ts),
+  T21): обе задачи получают доказанный top-1 как стартовый рекорд за 35 и
+  86 с без внешних скриптов.
 - Двумерные фронты свёрнутых участников и деление блоков пополам — общий
   приём: он сработал на суммах, произведениях и `(1 + Fav)` без изменений.
 - Связь «стат участника A входит в цель участника B» разрывается сеткой по
@@ -459,6 +462,15 @@ node node_modules\vitest\vitest.mjs run --config libs\gi\ui\vitest.config.mts sr
 ```
 
 Граница движка в области эталона при разных зафиксированных участниках.
+
+```powershell
+$env:GO_TEAM_PROBLEM = 'C:\GenshinData\team-problem_....json'; $env:GO_TEAM_EXPECT = '12834775.715207543'; node node_modules\vitest\vitest.mjs run --config libs\gi\ui\vitest.config.mts src\experiments\teamLocalSearchReal.test.ts
+```
+
+Локальный поиск рекорда (T21) по экспортированной задаче: печатает
+найденную команду и время; `GO_TEAM_EXPECT` требует значения не ниже
+заданного, `GO_TEAM_LOCAL_MS` — бюджет (600 000 мс), `GO_TEAM_LOCAL_LOG` —
+файл для пошагового журнала.
 
 ```powershell
 $env:GO_TEAM_PROBLEM = 'C:\GenshinData\team-problem_....json'; $env:GO_TEAM_REGION_BUDGET = '30000'; node node_modules\vitest\vitest.mjs run --config libs\gi\ui\vitest.config.mts src\experiments\teamProblem.test.ts --maxWorkers=1

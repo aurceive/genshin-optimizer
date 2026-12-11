@@ -5,6 +5,7 @@ import { ArtCharDatabase } from '@genshin-optimizer/gi/db'
 import {
   areArtifactSetDomainsPossible,
   exclusionToAllowed,
+  isArtifactSetCombinationAllowed,
   supportedArtifactSetDomains,
 } from '@genshin-optimizer/gi/solver'
 import {
@@ -24,12 +25,18 @@ import {
   compileIntervalTargets,
   createRegionBound,
 } from './teamIntervalBound'
+import {
+  createLocalSearch,
+  type LocalAssignment,
+  type StartAssignment,
+} from './teamLocalSearch'
 import { memberEnvelope } from './teamMemberEnvelope'
 import {
   type RegionSearchOptions,
   type RegionVariable,
   searchTeamRegions,
 } from './teamRegionSearch'
+import type { SearchAssignment } from './teamSearchTypes'
 import {
   inferRequiredFourPieceSet,
   requiredFourPieceFrontier,
@@ -50,7 +57,48 @@ export type PreparedTeamSearch = {
   /** Numeric bound of the prepared search; absent for empty domains. */
   bound?: ReturnType<typeof createRegionBound>
   evaluator: ReturnType<typeof createTeamCandidateEvaluator>
+  /** Local search for a starting record; absent for empty domains. */
+  local?: {
+    search: ReturnType<typeof createLocalSearch>
+    /** The selected builds, members outside the domains left undefined. */
+    start: StartAssignment
+    toAssignment: (assign: LocalAssignment) => SearchAssignment
+  }
 }
+
+/**
+ * Whether every set-count input of the compiled targets is only compared with
+ * 2 or 4 (`(x>=(2))` / `(x>=(4))` in the straight-line source).
+ */
+export function countsOnlyAtThresholds(compiled: {
+  keys: readonly string[]
+  source: string
+}) {
+  for (const m of compiled.source.matchAll(/const (x\d+)=v\[(\d+)\];/g)) {
+    if (JSON.parse(compiled.keys[Number(m[2])])[1] !== 'artSet') continue
+    const x = m[1]
+    const uses = [
+      ...compiled.source.matchAll(new RegExp(`\\b${x}\\b(?!=)`, 'g')),
+    ].length
+    const thresholds = [
+      ...compiled.source.matchAll(
+        new RegExp(`\\(${x}>=\\(([\\d.]+)\\)\\)`, 'g')
+      ),
+    ].map((t) => Number(t[1]))
+    if (
+      thresholds.length !== uses ||
+      thresholds.some((t) => t !== 2 && t !== 4)
+    )
+      return false
+  }
+  // inputs read directly in expressions (not through a const) would be missed
+  return !/v\[\d+\](?!;)/.test(
+    compiled.source.replace(/const x\d+=v\[\d+\];/g, '')
+  )
+}
+
+/** Time the local search may take before the covering search starts. */
+export const LOCAL_SEARCH_MS = 120_000
 
 export async function* runConstructiveTeamSearch(
   database: ArtCharDatabase,
@@ -65,7 +113,10 @@ export async function* runConstructiveTeamSearch(
     | 'resume'
     | 'metrics'
     | 'onVerified'
-  >
+  > & {
+    /** Milliseconds for the local search of a starting record; 0 skips it. */
+    localSearchMs?: number
+  }
 ) {
   const preparationStarted = options.metrics ? performance.now() : 0
   const prepared = await prepareConstructiveTeamSearch(
@@ -74,9 +125,47 @@ export async function* runConstructiveTeamSearch(
     objective,
     constraints
   )
+  const seeds = await localSeeds(prepared, {
+    // a resumed search already has its record
+    ms: options.resume ? 0 : (options.localSearchMs ?? LOCAL_SEARCH_MS),
+    signal: options.signal,
+  })
   if (options.metrics)
     options.metrics.preparationMs += performance.now() - preparationStarted
-  yield* searchTeamRegions({ ...prepared.options, ...options })
+  yield* searchTeamRegions({ ...prepared.options, ...options, seeds })
+}
+
+/**
+ * Starting records from the local search (descent and kick-and-repair) within
+ * a time budget; the region search verifies them before using any.
+ */
+export async function localSeeds(
+  prepared: PreparedTeamSearch,
+  options: { ms: number; signal?: AbortSignal; log?: (message: string) => void }
+): Promise<SearchAssignment[]> {
+  const local = prepared.local
+  if (!local || options.ms <= 0) return []
+  const deadline = performance.now() + options.ms
+  let last = performance.now()
+  let found: LocalAssignment | undefined
+  const stop = () => !!options.signal?.aborted || performance.now() > deadline
+  await local.search.run(local.start, {
+    shouldStop: stop,
+    log: options.log,
+    onRecord: (assign, value) => {
+      options.log?.(`record ${value.objective} (deficit ${value.deficit})`)
+      if (value.deficit === 0) found = assign
+    },
+    yieldNow: async () => {
+      const now = performance.now()
+      if (now - last > 50) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0))
+        last = performance.now()
+      }
+      return stop()
+    },
+  })
+  return found ? [local.toAssignment(found)] : []
 }
 
 /**
@@ -562,9 +651,99 @@ export async function prepareConstructiveTeamSearch(
   const context = Array.from(new Uint8Array(hash))
     .map((byte) => byte.toString(16).padStart(2, '0'))
     .join('')
+  const memberCount = evaluator.members.length
+  const pools = evaluator.members.map((_, mi) =>
+    allArtifactSlotKeys.map((_, slot) => {
+      const i = mi * allArtifactSlotKeys.length + slot
+      // every candidate: the member step drops dominated ones itself,
+      // knowing which artifacts the others hold
+      return [...variables[i].candidates]
+    })
+  )
+  const countInputs = evaluator.members.map(({ teamCharId }) =>
+    compiled.keys.flatMap((key, input) => {
+      const [id, kind, set] = JSON.parse(key)
+      return id === teamCharId && kind === 'artSet'
+        ? [
+            {
+              input,
+              set: set as string,
+              allowed: exclusionToAllowed(
+                evaluator.setExclusions[teamCharId]?.[
+                  set as keyof NonNullable<
+                    (typeof evaluator.setExclusions)[string]
+                  >
+                ]
+              ),
+            },
+          ]
+        : []
+    })
+  )
+  const inDomain = (mi: number, slot: number, id: string | undefined) =>
+    !!id && dense[mi * allArtifactSlotKeys.length + slot].has(id)
+  const start: StartAssignment = evaluator.members.map(({ teamCharId }, mi) => {
+    const ids = evaluator.initial[teamCharId]
+    return ids?.length === allArtifactSlotKeys.length &&
+      ids.every((id, slot) => inDomain(mi, slot, id))
+      ? [...ids]
+      : undefined
+  })
+  const local = {
+    search: createLocalSearch({
+      pools,
+      contribution: (mi, slot, id) => {
+        const vector = dense[mi * allArtifactSlotKeys.length + slot].get(id)
+        if (!vector) throw new Error('Missing candidate contribution')
+        return vector
+      },
+      set: setFor,
+      setRules: (mi) => {
+        const exclusion =
+          evaluator.setExclusions[evaluator.members[mi].teamCharId]
+        return {
+          allowed: (set) =>
+            exclusionToAllowed(
+              exclusion?.[set as keyof NonNullable<typeof exclusion>]
+            ),
+          rainbow: exclusionToAllowed(exclusion?.rainbow),
+        }
+      },
+      setsAllowed: (mi, sets) =>
+        isArtifactSetCombinationAllowed(
+          sets as readonly ArtifactSetKey[],
+          evaluator.setExclusions[evaluator.members[mi].teamCharId]
+        ),
+      evaluate: evaluateTargets,
+      intervals,
+      minima: constraints.map(({ minimum }) => minimum),
+      inputCount: compiled.keys.length,
+      countInputs: (mi) => countInputs[mi],
+      thresholdCounts: countsOnlyAtThresholds(compiled),
+      dominance: {
+        directions,
+        group: (mi, id) =>
+          Object.keys(
+            evaluator.setExclusions[evaluator.members[mi].teamCharId] ?? {}
+          ).length
+            ? setFor(id)
+            : '',
+      },
+    }),
+    start,
+    toAssignment: (assign: LocalAssignment): SearchAssignment => {
+      if (assign.length !== memberCount) throw new Error('Wrong team size')
+      const result: SearchAssignment = Object.create(null)
+      evaluator.members.forEach(({ teamCharId }, mi) => {
+        result[teamCharId] = [...assign[mi]]
+      })
+      return result
+    },
+  }
   return {
     evaluator,
     bound,
+    local,
     options: {
       variables,
       context,
