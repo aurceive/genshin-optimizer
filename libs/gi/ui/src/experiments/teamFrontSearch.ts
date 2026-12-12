@@ -1,0 +1,550 @@
+import type { OptNode } from '@genshin-optimizer/gi/wr'
+import { prod } from '@genshin-optimizer/gi/wr'
+import { inputDirections } from './teamDominance'
+import {
+  BOUND_TOLERANCE,
+  compileAffineTargets,
+  compileIntervalTargets,
+} from './teamIntervalBound'
+import type { LocalAssignment, LocalSearchModel } from './teamLocalSearch'
+import { createBuildSearch } from './teamMemberBuilds'
+import { outputKey, splitMemberOutputs } from './teamMemberOutputs'
+import { paretoRows } from './teamPareto'
+import { improvementThreshold } from './teamRegionSearch'
+
+/** A build and what the targets read of it. */
+type FrontPoint = { ids: string[]; out: Float64Array }
+/** A binary tree over a front; `lo` and `hi` enclose the points below. */
+type FrontTree = {
+  lo: Float64Array
+  hi: Float64Array
+  point?: FrontPoint
+  parts?: [FrontTree, FrontTree]
+}
+/** Partial builds kept when only a good build is needed. */
+const BEAM = 30
+/** The same, and the parts to split, when only some good team is needed. */
+const DRAFT_BEAM = 100
+const DRAFT_STEPS = 50
+
+type Range = { lo: Float64Array; hi: Float64Array }
+/** Every member's build, by its point on the front. */
+type Combination = { value: number; points: FrontPoint[] }
+
+export type FrontSearchOptions = {
+  /** Objective of the best known team, if any; read again all the time. */
+  record: () => number | undefined
+  /** Called with every promising team; takes it if it is a new record. */
+  onTeam: (team: LocalAssignment) => void
+  log?: (message: string) => void
+}
+
+/**
+ * Exact search over whole builds instead of single artifacts.
+ *
+ * A member enters the targets only through a few numbers (see
+ * `splitMemberOutputs`), so all its builds shrink to the *front*: those that
+ * no other build of the member beats in every number. The best combination of
+ * four fronts is found by branch and bound over boxes of front points.
+ *
+ * Fronts ignore that members share an inventory. If the best combination uses
+ * an artifact twice, the search splits: one of the two members must do without
+ * it, and its front is computed again. Every team is in one of the branches,
+ * and a branch whose best combination does not beat the record is closed. When
+ * none is left, the record is proven to be the best team.
+ *
+ * Fronts leave out builds that cannot beat the record, so a good record makes
+ * them small. The same search therefore runs twice: first as a draft that goes
+ * on with the most promising partial builds only, then exactly.
+ *
+ * Returns undefined for models it does not support.
+ */
+export function createFrontSearch(
+  model: LocalSearchModel,
+  nodes: readonly OptNode[],
+  keys: readonly string[],
+  /** The member an input belongs to. */
+  memberOf: (key: string) => number
+) {
+  if (!model.dominance || !model.thresholdCounts) return undefined
+  const { directions } = model.dominance
+  const memberCount = model.pools.length
+  const { outputs, joint } = splitMemberOutputs(nodes, memberOf, memberCount)
+  const keyIndex = new Map(keys.map((key, i) => [key, i]))
+  const outputValues = outputs.map((list) =>
+    compileIntervalTargets(list, keyIndex)
+  )
+  // outputs of all members in one row, `offsets[m]` being the first of m
+  const jointKeys = outputs.flatMap((list, m) =>
+    list.map((_, i) => outputKey(m, i))
+  )
+  const total = jointKeys.length
+  const offsets = outputs.map((_, m) =>
+    outputs.slice(0, m).reduce((sum, list) => sum + list.length, 0)
+  )
+  const jointValues = compileIntervalTargets(
+    joint,
+    new Map(jointKeys.map((key, i) => [key, i]))
+  )
+
+  // the box of everything that is reachable at all
+  const boxLo = new Float64Array(keys.length)
+  const boxHi = new Float64Array(keys.length)
+  const contributes = model.pools.map(() => new Set<number>())
+  model.pools.forEach((slots, m) =>
+    slots.forEach((pool, slot) => {
+      const vectors = pool.map((id) => model.contribution(m, slot, id))
+      for (let k = 0; k < keys.length; k++) {
+        let lo = Number.POSITIVE_INFINITY
+        let hi = Number.NEGATIVE_INFINITY
+        for (const vector of vectors) {
+          if (vector[k] < lo) lo = vector[k]
+          if (vector[k] > hi) hi = vector[k]
+        }
+        if (!vectors.length) continue
+        if (lo || hi) contributes[m].add(k)
+        boxLo[k] += lo
+        boxHi[k] += hi
+      }
+    })
+  )
+  const outLo = new Float64Array(total)
+  const outHi = new Float64Array(total)
+  outputValues.forEach((values, m) => {
+    const out = values(boxLo, boxHi)
+    outputs[m].forEach((_, i) => {
+      outLo[offsets[m] + i] = out[2 * i]
+      outHi[offsets[m] + i] = out[2 * i + 1]
+    })
+  })
+  const jointDirections = inputDirections(joint, jointKeys, outLo, outHi)
+  const explore = createBuildSearch(model, [2, 4])
+  const floors = model.minima.map(
+    (x) => x - BOUND_TOLERANCE * Math.max(1, Math.abs(x))
+  )
+  /** Bound of the objective, or -Infinity if a constraint must fail. */
+  function limitOf(out: ArrayLike<number>): number {
+    for (let c = 0; c < floors.length; c++)
+      if (out[2 * c + 3] < floors[c]) return Number.NEGATIVE_INFINITY
+    return Number.isNaN(out[1]) ? Number.POSITIVE_INFINITY : out[1]
+  }
+  /** The inputs of a member that are not set counts. */
+  function statsOf(m: number): ReadonlySet<number> {
+    const counts = new Set(model.countInputs(m).map(({ input }) => input))
+    return new Set([...contributes[m]].filter((k) => !counts.has(k)))
+  }
+  // For linear bounds, the targets as functions of the inputs of m and the
+  // outputs of all others, whose positions follow those of the inputs.
+  const mixedIndex = new Map([...keys, ...jointKeys].map((key, i) => [key, i]))
+  const mixedForms = outputs.map((list, m) =>
+    compileAffineTargets(
+      replaceReads(
+        joint,
+        new Map(list.map((node, i) => [outputKey(m, i), node]))
+      ),
+      mixedIndex,
+      statsOf(m),
+      true
+    )
+  )
+  /** Put a member's outputs into a joint box, at their best if known. */
+  function place(lo: Float64Array, hi: Float64Array, m: number, range: Range) {
+    for (let i = 0; i < outputs[m].length; i++) {
+      const k = offsets[m] + i
+      lo[k] = jointDirections[k] === 1 ? range.hi[i] : range.lo[i]
+      hi[k] = jointDirections[k] === -1 ? range.lo[i] : range.hi[i]
+    }
+  }
+
+  /** Extremes of every output over the member's builds, where they matter. */
+  function outputRange(m: number): Range {
+    const lo = outLo.slice(offsets[m], offsets[m] + outputs[m].length)
+    const hi = outHi.slice(offsets[m], offsets[m] + outputs[m].length)
+    outputs[m].forEach((node, i) => {
+      const direction = jointDirections[offsets[m] + i]
+      if (!direction) return
+      // an output need not depend on the stats the way the targets do
+      const own = inputDirections([node], keys, boxLo, boxHi)
+      const values = compileIntervalTargets([node], keyIndex)
+      for (const sign of [1, -1]) {
+        if (direction === -sign) continue
+        const linear = {
+          targets: 1,
+          stride: keys.length + 1,
+          forms: compileAffineTargets(
+            [sign === 1 ? node : (prod(-1, node) as OptNode)],
+            keyIndex,
+            statsOf(m),
+            true
+          ),
+          limit: ([value]: Float64Array) => value,
+        }
+        let best = Number.NEGATIVE_INFINITY
+        // a good build first: without one to beat, nothing can be left out
+        for (const beam of [BEAM, undefined])
+          explore(m, new Set(), {
+            beam,
+            linear,
+            directions: own.map((x) => (x === 2 ? 2 : sign * x)),
+            inputs: [...contributes[m]].filter((k) => own[k] !== 0),
+            upper: (a, b) => {
+              const out = values(a, b)
+              return sign === 1 ? out[1] : -out[0]
+            },
+            threshold: () => best,
+            found: (_, inputs) => {
+              const out = values(inputs, inputs)
+              const value = sign === 1 ? out[1] : -out[0]
+              if (!(value <= best)) best = value
+            },
+          })
+        // an unknown extreme: the first enclosure stays
+        if (!Number.isFinite(best)) continue
+        if (sign === 1) hi[i] = Math.min(hi[i], best)
+        else lo[i] = Math.max(lo[i], -best)
+      }
+    })
+    return { lo, hi }
+  }
+
+  /**
+   * The builds of m without the banned artifacts that can be part of a team
+   * above the threshold with the others in their ranges, and that no other
+   * such build beats in all outputs.
+   */
+  function frontOf(
+    m: number,
+    banned: ReadonlySet<string>,
+    ranges: readonly Range[],
+    threshold: () => number,
+    beam?: number
+  ): FrontPoint[] {
+    const size = outputs[m].length
+    const lo = new Float64Array(total)
+    const hi = new Float64Array(total)
+    ranges.forEach((range, other) => {
+      place(lo, hi, other, range)
+    })
+    const own: Range = {
+      lo: new Float64Array(size),
+      hi: new Float64Array(size),
+    }
+    const values = outputValues[m]
+    const found: FrontPoint[] = []
+    const mixedLo = new Float64Array(keys.length + total)
+    const mixedHi = new Float64Array(keys.length + total)
+    const mixedAt = new Float64Array(keys.length + total)
+    mixedLo.set(lo, keys.length)
+    mixedHi.set(hi, keys.length)
+    explore(m, banned, {
+      beam,
+      linear: {
+        targets: joint.length,
+        stride: keys.length + total + 1,
+        forms: (a, b, point) => {
+          mixedLo.set(a)
+          mixedHi.set(b)
+          if (point) mixedAt.set(point)
+          return mixedForms[m](mixedLo, mixedHi, point && mixedAt)
+        },
+        limit: (targets) => {
+          for (let c = 0; c < floors.length; c++)
+            if (targets[c + 1] < floors[c]) return Number.NEGATIVE_INFINITY
+          return targets[0]
+        },
+      },
+      directions,
+      inputs: [...contributes[m]].filter((k) => directions[k] !== 0),
+      upper: (a, b) => {
+        const out = values(a, b)
+        for (let i = 0; i < size; i++) {
+          own.lo[i] = out[2 * i]
+          own.hi[i] = out[2 * i + 1]
+        }
+        place(lo, hi, m, own)
+        return limitOf(jointValues(lo, hi))
+      },
+      threshold,
+      found: (ids, inputs) => {
+        const out = values(inputs, inputs)
+        found.push({
+          ids,
+          out: Float64Array.from({ length: size }, (_, i) => out[2 * i]),
+        })
+      },
+    })
+    const data = new Float64Array(found.length * size)
+    found.forEach(({ out }, i) => {
+      data.set(out, i * size)
+    })
+    return paretoRows({
+      data,
+      size: found.length,
+      d: size,
+      directions: jointDirections.subarray(offsets[m], offsets[m] + size),
+    }).map((i) => found[i])
+  }
+
+  function treeOf(m: number, points: readonly FrontPoint[]): FrontTree {
+    const size = outputs[m].length
+    const lo = new Float64Array(size).fill(Number.POSITIVE_INFINITY)
+    const hi = new Float64Array(size).fill(Number.NEGATIVE_INFINITY)
+    for (const { out } of points)
+      for (let i = 0; i < size; i++) {
+        if (out[i] < lo[i]) lo[i] = out[i]
+        if (out[i] > hi[i]) hi[i] = out[i]
+      }
+    if (points.length === 1) return { lo, hi, point: points[0] }
+    let axis = 0
+    let widest = -1
+    for (let i = 0; i < size; i++) {
+      const k = offsets[m] + i
+      const width = (hi[i] - lo[i]) / (outHi[k] - outLo[k] || 1)
+      if (width > widest) {
+        widest = width
+        axis = i
+      }
+    }
+    const sorted = [...points].sort((a, b) => a.out[axis] - b.out[axis])
+    const half = sorted.length >> 1
+    return {
+      lo,
+      hi,
+      parts: [treeOf(m, sorted.slice(0, half)), treeOf(m, sorted.slice(half))],
+    }
+  }
+
+  const lo = new Float64Array(total)
+  const hi = new Float64Array(total)
+  function boundOf(trees: readonly FrontTree[]): number {
+    trees.forEach((tree, m) => {
+      place(lo, hi, m, tree)
+    })
+    return limitOf(jointValues(lo, hi))
+  }
+  /** Combinations of the fronts, the best first, as long as they beat it. */
+  function* combinations(
+    trees: readonly FrontTree[],
+    threshold: () => number
+  ): Generator<Combination, undefined> {
+    const open = createHeap<readonly FrontTree[]>()
+    open.push(boundOf(trees), trees)
+    for (;;) {
+      const top = open.pop()
+      if (!top || top.value <= threshold()) return undefined
+      // split the member whose halves leave the lowest bound
+      let best: { trees: readonly FrontTree[]; value: number }[] | undefined
+      let bestScore: [number, number] | undefined
+      top.item.forEach((tree, m) => {
+        if (!tree.parts) return
+        const parts = tree.parts.map((part) => {
+          const trees = top.item.map((other, i) => (i === m ? part : other))
+          return { trees, value: boundOf(trees) }
+        })
+        const values = parts.map(({ value }) => value)
+        const score: [number, number] = [
+          Math.max(...values),
+          Math.min(...values),
+        ]
+        if (
+          !bestScore ||
+          score[0] < bestScore[0] ||
+          (score[0] === bestScore[0] && score[1] < bestScore[1])
+        ) {
+          best = parts
+          bestScore = score
+        }
+      })
+      if (best) {
+        for (const { trees, value } of best)
+          if (value > threshold()) open.push(value, trees)
+      } else
+        yield { value: top.value, points: top.item.map(({ point }) => point!) }
+    }
+  }
+
+  /**
+   * Search until the record is proven. Yields now and then, after a branch
+   * with an upper bound of all teams still open; the caller may stop there.
+   */
+  return function* search({
+    record,
+    onTeam,
+    log,
+  }: FrontSearchOptions): Generator<number | undefined, void> {
+    const threshold = () => {
+      const objective = record()
+      return objective === undefined
+        ? Number.NEGATIVE_INFINITY
+        : improvementThreshold(objective)
+    }
+    const none: ReadonlySet<string>[] = outputs.map(() => new Set<string>())
+    type Branch = { banned: typeof none; conflict: Conflict }
+    /** Fronts of one search, computed when first needed. */
+    function createBranches(ranges: readonly Range[], beam?: number) {
+      const solved = new Map<string, FrontTree | undefined>()
+      function front(m: number, banned: ReadonlySet<string>) {
+        const key = `${m}|${[...banned].sort().join()}`
+        if (!solved.has(key)) {
+          const started = performance.now()
+          const points = frontOf(m, banned, ranges, threshold, beam)
+          log?.(
+            `${beam ? 'draft' : 'front'} ${key}: ${points.length} in ${Math.round(performance.now() - started)} ms`
+          )
+          solved.set(key, points.length ? treeOf(m, points) : undefined)
+        }
+        return solved.get(key)
+      }
+      const open = createHeap<Branch>()
+      const seen = new Set<string>()
+      /** Keep a part of the search, unless its best teams are all known. */
+      function add(banned: Branch['banned']) {
+        const key = banned.map((ids) => [...ids].sort().join()).join('|')
+        if (seen.has(key)) return
+        seen.add(key)
+        const trees: FrontTree[] = []
+        for (let m = 0; m < memberCount; m++) {
+          const tree = front(m, banned[m])
+          if (!tree) return
+          trees.push(tree)
+        }
+        for (const { value, points } of combinations(trees, threshold)) {
+          const conflict = conflictOf(points)
+          if (conflict) {
+            open.push(value, { banned, conflict })
+            return
+          }
+          // the calculator decides; what is left of the part is no better
+          onTeam(points.map(({ ids }) => ids))
+        }
+      }
+      /** Split the most promising part; its bound, or undefined at the end. */
+      function step(): number | undefined {
+        const top = open.pop()
+        if (!top || top.value <= threshold()) return undefined
+        log?.(`open ${open.size + 1}, limit ${top.value}`)
+        const { banned, conflict } = top.item
+        // Either this member does without the artifact, or all others do.
+        for (const without of [true, false])
+          add(
+            banned.map((ids, m) =>
+              (m === conflict.member) === without
+                ? new Set([...ids, conflict.id])
+                : ids
+            )
+          )
+        return top.value
+      }
+      return { front, add, step }
+    }
+
+    const box = outputs.map(
+      (list, m): Range => ({
+        lo: outLo.slice(offsets[m], offsets[m] + list.length),
+        hi: outHi.slice(offsets[m], offsets[m] + list.length),
+      })
+    )
+    // A weak record leaves out little, so look for a good team first.
+    const draft = createBranches(box, DRAFT_BEAM)
+    draft.add(none)
+    yield undefined
+    for (let i = 0; i < DRAFT_STEPS; i++) {
+      if (draft.step() === undefined) break
+      yield undefined
+    }
+
+    const ranges = outputs.map((_, m) => outputRange(m))
+    yield undefined
+    const exact = createBranches(ranges)
+    // Small fronts first: what they really reach narrows the larger ones. A
+    // member that later does without an artifact reaches no more than this.
+    const order = outputs
+      .map((_, m) => m)
+      .sort((a, b) => candidates(a) - candidates(b))
+    for (const m of order) {
+      const tree = exact.front(m, none[m])
+      if (!tree) return
+      ranges[m] = tree
+      yield undefined
+    }
+    exact.add(none)
+    for (;;) {
+      const limit = exact.step()
+      if (limit === undefined) return
+      yield limit
+    }
+  }
+
+  function candidates(m: number) {
+    return model.pools[m].reduce((sum, pool) => sum + pool.length, 0)
+  }
+}
+
+/** The nodes with some of the inputs replaced by other nodes. */
+function replaceReads(
+  nodes: readonly OptNode[],
+  by: ReadonlyMap<string, OptNode>
+): OptNode[] {
+  const done = new Map<OptNode, OptNode>()
+  function replace(node: OptNode): OptNode {
+    let result = done.get(node)
+    if (result) return result
+    const operands = node.operands as OptNode[]
+    if (node.operation === 'read') result = by.get(node.path[1]) ?? node
+    else if (operands.length)
+      result = { ...node, operands: operands.map(replace) } as OptNode
+    else result = node
+    done.set(node, result)
+    return result
+  }
+  return nodes.map(replace)
+}
+
+/** An artifact that a combination uses twice, and one of its users. */
+type Conflict = { id: string; member: number }
+
+function conflictOf(points: readonly FrontPoint[]): Conflict | undefined {
+  const users = new Map<string, number>()
+  for (const [m, { ids }] of points.entries())
+    for (const id of ids) {
+      const member = users.get(id)
+      if (member !== undefined) return { id, member }
+      users.set(id, m)
+    }
+  return undefined
+}
+
+/** A priority queue, the highest value first. */
+function createHeap<T>() {
+  const heap: { value: number; item: T }[] = []
+  return {
+    get size() {
+      return heap.length
+    },
+    push(value: number, item: T) {
+      let i = heap.push({ value, item }) - 1
+      while (i) {
+        const up = (i - 1) >> 1
+        if (heap[up].value >= heap[i].value) break
+        ;[heap[up], heap[i]] = [heap[i], heap[up]]
+        i = up
+      }
+    },
+    pop() {
+      const top = heap[0]
+      const last = heap.pop()
+      if (!heap.length || !last) return top
+      heap[0] = last
+      for (let i = 0; ; ) {
+        let next = 2 * i + 1
+        if (next >= heap.length) break
+        if (next + 1 < heap.length && heap[next + 1].value > heap[next].value)
+          next++
+        if (heap[i].value >= heap[next].value) break
+        ;[heap[next], heap[i]] = [heap[i], heap[next]]
+        i = next
+      }
+      return top as typeof top | undefined
+    },
+  }
+}

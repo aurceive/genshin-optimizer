@@ -1,4 +1,5 @@
 import type { ArtCharDatabase } from '@genshin-optimizer/gi/db'
+import type { createFrontSearch } from './teamFrontSearch'
 import type { LocalScore } from './teamLocalSearch'
 import {
   type RegionSearchEvent,
@@ -17,6 +18,8 @@ import {
   type TeamSearchReply,
 } from './teamSearchWorkerHost'
 
+type FrontSearch = NonNullable<ReturnType<typeof createFrontSearch>>
+
 const database = {
   exportGOOD: () => ({ teamOptimizerCheckpoints: [] }),
 } as unknown as ArtCharDatabase
@@ -30,7 +33,19 @@ const objective = { teamCharId: 't', customTarget: 'x' }
  */
 function problem(
   ends: (number | undefined)[],
-  { slots = 1, items = 3, startMs = 1, loose = 0 } = {}
+  {
+    slots = 1,
+    items = 3,
+    startMs = 1,
+    loose = 0,
+    fronts,
+  }: {
+    slots?: number
+    items?: number
+    startMs?: number
+    loose?: number
+    fronts?: FrontSearch
+  } = {}
 ) {
   const worth = (id: string) => {
     const [slot, item] = id.slice(1).split('_').map(Number)
@@ -103,6 +118,7 @@ function problem(
         throw new Error('No state')
       },
       complete: async () => ({ options }),
+      ...(fronts && { fronts: () => fronts }),
       // biome-ignore lint/suspicious/noExplicitAny: only what the host reads
     } as any
   }
@@ -228,6 +244,110 @@ describe('team search in workers', () => {
       ).toBeGreaterThan(1)
   })
 
+  it('ends as soon as the fronts prove the best team', async () => {
+    // regions alone would have to decide each of the 4096 teams
+    const { prepare, best } = problem([2], {
+      slots: 4,
+      items: 8,
+      loose: 100,
+      fronts: function* ({ onTeam }) {
+        yield undefined
+        onTeam([[0, 1, 2, 3].map((slot) => `a${slot}_5`)])
+        onTeam([[0, 1, 2, 3].map((slot) => `a${slot}_8`)])
+        // no better than the record: must not be reported
+        onTeam([[0, 1, 2, 3].map((slot) => `a${slot}_7`)])
+      },
+    })
+    for (const n of [1, 4]) {
+      const pool = threads(prepare)
+      const events = await collect(pool, { threads: n })
+      const { state, reason } = events.at(-1)!
+      expect(reason).toBe('exhausted')
+      expect(state.best?.evaluation.objective).toBe(best)
+      expect(state.frontier).toEqual([])
+      expect(state.accounting?.remaining).toBe('0')
+      expect(pool.commands('fronts')).toHaveLength(1)
+      expect(state.counts.verified).toBeLessThan(4096)
+    }
+  })
+
+  it('proves with the fronts that there is no team', async () => {
+    const { prepare } = problem([undefined], {
+      fronts: function* () {
+        yield undefined
+      },
+    })
+    const events = await collect(threads(prepare), { threads: 1 })
+    expect(events.at(-1)).toMatchObject({
+      reason: 'exhausted',
+      state: { best: undefined, frontier: [] },
+    })
+  })
+
+  it('leaves what the fronts cannot decide to the regions', async () => {
+    const { prepare, best } = problem([2], {
+      slots: 4,
+      items: 8,
+      loose: 100,
+      // biome-ignore lint/correctness/useYield: it fails at once
+      fronts: function* () {
+        throw new RangeError('Invalid array length')
+      },
+    })
+    const events = await collect(threads(prepare))
+    const { state, reason } = events.at(-1)!
+    expect(reason).toBe('exhausted')
+    expect(state.best?.evaluation.objective).toBe(best)
+    expect(state.counts.verified).toBe(4096)
+  })
+
+  it('shares records and limits with the fronts', async () => {
+    const started = performance.now()
+    let reached = false
+    const { prepare, best } = problem([2, 8], {
+      slots: 4,
+      items: 8,
+      loose: 100,
+      startMs: 300,
+      fronts: function* ({ record }) {
+        // goes on until another thread has found the best team
+        while (!reached && performance.now() - started < 10_000) {
+          reached = record() === 80
+          yield 90
+        }
+        while (performance.now() - started < 4_000) yield 90
+      },
+    })
+    const events = await collect(threads(prepare), {
+      threads: 3,
+      aloneMs: 1000,
+    })
+    expect(best).toBe(80)
+    expect(reached).toBe(true)
+    // the regions know only bounds above 100
+    expect(
+      events.some(
+        ({ state }) => state.bounds?.length && Math.max(...state.bounds) === 90
+      )
+    ).toBe(true)
+  })
+
+  it('leaves the processor to the fronts', async () => {
+    const started = performance.now()
+    const { prepare } = problem([2], {
+      slots: 4,
+      items: 8,
+      loose: 100,
+      fronts: function* () {
+        while (performance.now() - started < 1_000) yield 90
+      },
+    })
+    const pool = threads(prepare)
+    const events = await collect(pool)
+    expect(events.at(-1)?.reason).toBe('exhausted')
+    expect(pool.commands('regions')).toHaveLength(0)
+  })
+
   it('closes regions instead of opening more at the frontier limit', async () => {
     const { prepare } = problem([2], { slots: 4, items: 8, loose: 100 })
     const pool = threads(prepare)
@@ -293,8 +413,14 @@ describe('team search in workers', () => {
     expect(state.counts.verified).toBe(4096)
     expect(state.best?.evaluation.objective).toBe(best)
     expect(
-      pool.log.find(({ data }) => data.command !== 'prepare')?.data
-    ).toEqual({ command: 'envelope' })
+      pool.log.flatMap(({ data }) =>
+        data.command === 'prepare' ? [] : [data.command]
+      )[0]
+    ).toBe('fronts')
+    // the starts are behind it: it comes to them only beside the regions
+    const order = pool.log.map(({ data }) => data.command)
+    if (order.includes('start'))
+      expect(order.indexOf('start')).toBeGreaterThan(order.indexOf('regions'))
   })
 
   it('refuses a saved search of another problem', async () => {

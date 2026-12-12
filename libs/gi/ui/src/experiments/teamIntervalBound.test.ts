@@ -139,14 +139,20 @@ describe('interval bound of folded targets', () => {
       }
     }
     const roots = Array.from({ length: 80 }, () => build(4))
-    const affine = compileAffineTargets(roots, keyIndex, new Set([0, 1]))
+    const affine = compileAffineTargets(roots, keyIndex, new Set([0, 1]), true)
     const n = keys.length
     let checked = 0
     let usable = 0
+    let logs = 0
     for (let box = 0; box < 40; box++) {
       const lo = Float64Array.from(keys, () => next() * 4 - 2)
       const hi = lo.map((value) => value + next() * 2)
-      const out = affine(lo, hi)
+      // tangent to the logarithm at the centre or at any other point
+      const out = affine(
+        lo,
+        hi,
+        box % 2 ? lo.map((x, k) => x + next() * (hi[k] - x)) : undefined
+      )
       roots.forEach((root, r) => {
         const [K, ...w] = out.subarray(r * (n + 1), (r + 1) * (n + 1))
         if (![K, ...w].every(Number.isFinite)) return
@@ -164,9 +170,27 @@ describe('interval bound of folded targets', () => {
           expect(value).toBeLessThanOrEqual(bound + slack)
           checked++
         }
+        // the same for the logarithmic form
+        const base = (roots.length + r) * (n + 1)
+        const [L, ...v] = out.subarray(base, base + n + 1)
+        if (![L, ...v].every(Number.isFinite)) return
+        logs++
+        expect(v[2]).toBe(0)
+        for (let point = 0; point < 20; point++) {
+          const x = keys.map((_, k) => lo[k] + next() * (hi[k] - lo[k]))
+          const value = evaluate(
+            root,
+            Object.fromEntries(keys.map((key, k) => [key, x[k]]))
+          )
+          if (!Number.isFinite(value)) continue
+          const bound = Math.exp(L + v[0] * x[0] + v[1] * x[1])
+          const slack = 1e-9 * Math.max(1, Math.abs(value))
+          expect(value).toBeLessThanOrEqual(bound + slack)
+        }
       })
     }
     expect(usable).toBeGreaterThan(1000)
+    expect(logs).toBeGreaterThan(1000)
     expect(checked).toBeGreaterThan(20000)
   })
 

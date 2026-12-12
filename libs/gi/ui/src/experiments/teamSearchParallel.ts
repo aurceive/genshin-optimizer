@@ -40,12 +40,13 @@ export type TeamSearchStarts = {
 /** Starts run at once while there is no agreement; three must agree. */
 const MAX_STARTS = 4
 /**
- * For this long the starts looking for a record have the processor to
- * themselves: more busy threads than cores slow them down by half, and regions
- * can hardly be closed without a record anyway. Starts that take longer than
- * this may never end, so then the regions go on beside them.
+ * For this long the front search with a start beside it, or else the starts
+ * looking for a record, have the processor to themselves: more busy threads
+ * than cores slow them down by half or more, and the fronts usually leave
+ * nothing for the others. What takes longer than this may never end, so then
+ * the regions go on beside it.
  */
-const STARTS_ALONE_MS = 60_000
+const ALONE_MS = 60_000
 /**
  * Starts without a better team after which regions go first even without
  * agreement: the starts may be unable to reach a team the regions found.
@@ -73,6 +74,7 @@ const PROGRESS_EVERY_MS = 500
 
 type Job =
   | { kind: 'start'; since: number }
+  | { kind: 'fronts' }
   | { kind: 'envelope' }
   | {
       kind: 'regions'
@@ -81,17 +83,23 @@ type Job =
       bounds: number[]
     }
 
-type Message = { from: number; reply: TeamSearchReply } | { from: 'abort' }
+type Message =
+  | { from: number; reply: TeamSearchReply }
+  | { from: 'abort' | 'timer' }
 
 /**
  * The constructive search off this thread, until it is exhausted or stopped.
  * This thread keeps the open regions and the best team; every worker asks for
- * one job at a time: a start of the local search or a slice of the region
- * search. A new best team from either side prunes the regions of all threads.
+ * one job at a time: a start of the local search, the front search or a slice
+ * of the region search. A new best team from any of them helps all others.
  *
- * Starts go first, because a good record is what lets regions be closed; the
- * threads they leave free search regions meanwhile. A state can be saved at
- * any time: regions that a thread is working on count as still open.
+ * A single thread searches the fronts, which usually settles the whole problem
+ * in seconds, with one start beside it that may find a record sooner. If that
+ * takes long or fails, more starts and the regions follow. The regions exclude
+ * teams by comparing them with a good record, so the starts go before them.
+ * They are the fallback for problems that the fronts cannot decide, and the
+ * part of the search that can be saved: regions that a thread is working on
+ * count as still open in a saved state.
  */
 export async function* runTeamSearchInWorkers(
   database: ArtCharDatabase,
@@ -103,11 +111,18 @@ export async function* runTeamSearchInWorkers(
     signal?: AbortSignal
     resume?: RegionSearchState
     frontierLimit?: number
+    /** Replaces `ALONE_MS`. */
+    aloneMs?: number
     onStarts?: (starts: TeamSearchStarts) => void
     createWorker?: () => TeamSearchPort
   }
 ): AsyncGenerator<RegionSearchEvent> {
-  const { signal, resume, frontierLimit = FRONTIER_LIMIT } = options
+  const {
+    signal,
+    resume,
+    frontierLimit = FRONTIER_LIMIT,
+    aloneMs = ALONE_MS,
+  } = options
   const threads = Math.max(1, options.threads)
   const createWorker: () => TeamSearchPort =
     options.createWorker ?? createTeamSearchWorker
@@ -196,6 +211,12 @@ export async function* runTeamSearchInWorkers(
       }),
     })
 
+  // --- fronts
+  /** Undefined until a thread searches them. */
+  let fronts: 'searching' | 'proven' | 'undecided' | undefined
+  /** What the front search knows about every team it has not seen. */
+  let frontsLimit = Number.POSITIVE_INFINITY
+
   // --- regions
   let envelope: { value?: TeamEnvelope } | undefined
   const hasEnvelope = new Set<number>()
@@ -219,6 +240,12 @@ export async function* runTeamSearchInWorkers(
     settled = false
     fruitless = 0
     closeBeaten()
+    for (const [id, { kind }] of jobs)
+      if (kind === 'fronts')
+        workers[id].postMessage({
+          command: 'newRecord',
+          record: team.evaluation.objective,
+        })
     return true
   }
   function closeBeaten() {
@@ -234,6 +261,13 @@ export async function* runTeamSearchInWorkers(
     close('excluded', closed)
     state.frontier = state.frontier.filter((_, i) => open[i])
     state.bounds = state.bounds!.filter((_, i) => open[i])
+  }
+  /** The fronts have excluded every team that beats the best one. */
+  function closeAll() {
+    jobs.clear()
+    close('excluded', BigInt(state!.accounting!.remaining))
+    state!.frontier = []
+    state!.bounds = []
   }
   function merge(slice: RegionSlice) {
     close('checked', BigInt(slice.checked))
@@ -251,7 +285,9 @@ export async function* runTeamSearchInWorkers(
       ...state!,
       counts: { ...state!.counts },
       frontier: [...state!.frontier, ...active.flatMap((j) => j.frontier)],
-      bounds: [...state!.bounds!, ...active.flatMap((j) => j.bounds)],
+      bounds: [...state!.bounds!, ...active.flatMap((j) => j.bounds)].map(
+        (bound) => Math.min(bound, frontsLimit)
+      ),
     }
   }
   function takeRegions() {
@@ -278,19 +314,32 @@ export async function* runTeamSearchInWorkers(
 
   // --- jobs
   let aloneUntil = Number.POSITIVE_INFINITY
+  let timer: ReturnType<typeof setTimeout> | undefined
+  function leaveAlone(since: number) {
+    aloneUntil = since + aloneMs
+    // threads left idle until then are woken by a message
+    clearTimeout(timer)
+    timer = setTimeout(() => push({ from: 'timer' }), aloneMs + 1)
+  }
   function assign(id: number) {
     const post = (command: TeamSearchCommand) =>
       workers[id].postMessage(command)
     const since = performance.now()
     const start = () => {
-      if (!seed) aloneUntil = since + STARTS_ALONE_MS
+      if (!seed) leaveAlone(since)
       jobs.set(id, { kind: 'start', since })
       post({ command: 'start', seed: seed++ })
     }
     const starts = activeStarts()
     const searching =
       canStart && !settled && !records.done && fruitless < FRUITLESS_STARTS
-    if (searching && !starts) start()
+    if (canStart && !fronts) {
+      fronts = 'searching'
+      leaveAlone(since)
+      jobs.set(id, { kind: 'fronts' })
+      post({ command: 'fronts', record: best?.evaluation.objective })
+    } else if (searching && !starts) start()
+    else if (fronts === 'searching' && since < aloneUntil) return false
     else if (
       !envelope &&
       ![...jobs.values()].some(({ kind }) => kind === 'envelope')
@@ -344,6 +393,13 @@ export async function* runTeamSearchInWorkers(
         if (job?.kind === 'start') startMs += performance.now() - job.since
         finish()
         return false
+      case 'frontsLimit':
+        frontsLimit = Math.min(frontsLimit, reply.limit)
+        return false
+      case 'frontsDone':
+        fronts = reply.proven ? 'proven' : 'undecided'
+        finish()
+        return false
       case 'envelope':
         envelope = { value: reply.envelope }
         hasEnvelope.add(from)
@@ -377,7 +433,8 @@ export async function* runTeamSearchInWorkers(
       if (message.from === 'abort') stopping = true
       else if ('reply' in message) {
         const improved = receive(message.from, message.reply)
-        if (message.reply.reply !== 'regionsDone') reportStarts()
+        if (!['regionsDone', 'frontsLimit'].includes(message.reply.reply))
+          reportStarts()
         if (state && improved && !stopping) {
           yield { kind: 'incumbent', state: snapshot() }
           reported = performance.now()
@@ -390,6 +447,7 @@ export async function* runTeamSearchInWorkers(
           yield { kind: 'finished', state: snapshot(), reason: 'cancelled' }
         return
       }
+      if (state && fronts === 'proven') closeAll()
       if (state && !state.frontier.length && !regionJobs().length) {
         yield { kind: 'finished', state: snapshot(), reason: 'exhausted' }
         return
@@ -404,6 +462,7 @@ export async function* runTeamSearchInWorkers(
       }
     }
   } finally {
+    clearTimeout(timer)
     signal?.removeEventListener('abort', onAbort)
     for (const worker of workers) worker.terminate()
   }

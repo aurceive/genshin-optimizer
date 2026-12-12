@@ -19,6 +19,7 @@ import {
   compileTeamTargets,
   instantiateCompiled,
 } from './teamExactExport'
+import { createFrontSearch } from './teamFrontSearch'
 import {
   BOUND_TOLERANCE,
   compileAffineTargets,
@@ -30,6 +31,7 @@ import {
   createLocalSearch,
   type LocalAssignment,
   type LocalScore,
+  type LocalSearchModel,
 } from './teamLocalSearch'
 import { memberEnvelope } from './teamMemberEnvelope'
 import {
@@ -316,6 +318,11 @@ export function prepareTeamStarts(
    * belong to this problem, cover it without overlaps and have a valid record.
    */
   initialState: (resume?: RegionSearchState) => Promise<RegionSearchState>
+  /**
+   * The search over whole builds, for the teams of `local`; absent for empty
+   * domains, undefined for targets it does not support.
+   */
+  fronts?: () => ReturnType<typeof createFrontSearch>
   /** The slow part of `complete`; equal in every thread, so one can share it. */
   envelope?: () => TeamEnvelope
   complete: (envelope?: TeamEnvelope) => Promise<PreparedTeamSearch>
@@ -677,47 +684,48 @@ export function prepareTeamStarts(
         : []
     })
   )
+  const model: LocalSearchModel = {
+    pools,
+    contribution: (mi, slot, id) => {
+      const vector = dense[mi * allArtifactSlotKeys.length + slot].get(id)
+      if (!vector) throw new Error('Missing candidate contribution')
+      return vector
+    },
+    set: setFor,
+    setRules: (mi) => {
+      const exclusion =
+        evaluator.setExclusions[evaluator.members[mi].teamCharId]
+      return {
+        allowed: (set) =>
+          exclusionToAllowed(
+            exclusion?.[set as keyof NonNullable<typeof exclusion>]
+          ),
+        rainbow: exclusionToAllowed(exclusion?.rainbow),
+      }
+    },
+    setsAllowed: (mi, sets) =>
+      isArtifactSetCombinationAllowed(
+        sets as readonly ArtifactSetKey[],
+        evaluator.setExclusions[evaluator.members[mi].teamCharId]
+      ),
+    evaluate: evaluateTargets,
+    intervals,
+    minima: constraints.map(({ minimum }) => minimum),
+    inputCount: compiled.keys.length,
+    countInputs: (mi) => countInputs[mi],
+    thresholdCounts: countsOnlyAtThresholds(compiled),
+    dominance: {
+      directions,
+      group: (mi, id) =>
+        Object.keys(
+          evaluator.setExclusions[evaluator.members[mi].teamCharId] ?? {}
+        ).length
+          ? setFor(id)
+          : '',
+    },
+  }
   const local = {
-    search: createLocalSearch({
-      pools,
-      contribution: (mi, slot, id) => {
-        const vector = dense[mi * allArtifactSlotKeys.length + slot].get(id)
-        if (!vector) throw new Error('Missing candidate contribution')
-        return vector
-      },
-      set: setFor,
-      setRules: (mi) => {
-        const exclusion =
-          evaluator.setExclusions[evaluator.members[mi].teamCharId]
-        return {
-          allowed: (set) =>
-            exclusionToAllowed(
-              exclusion?.[set as keyof NonNullable<typeof exclusion>]
-            ),
-          rainbow: exclusionToAllowed(exclusion?.rainbow),
-        }
-      },
-      setsAllowed: (mi, sets) =>
-        isArtifactSetCombinationAllowed(
-          sets as readonly ArtifactSetKey[],
-          evaluator.setExclusions[evaluator.members[mi].teamCharId]
-        ),
-      evaluate: evaluateTargets,
-      intervals,
-      minima: constraints.map(({ minimum }) => minimum),
-      inputCount: compiled.keys.length,
-      countInputs: (mi) => countInputs[mi],
-      thresholdCounts: countsOnlyAtThresholds(compiled),
-      dominance: {
-        directions,
-        group: (mi, id) =>
-          Object.keys(
-            evaluator.setExclusions[evaluator.members[mi].teamCharId] ?? {}
-          ).length
-            ? setFor(id)
-            : '',
-      },
-    }),
+    search: createLocalSearch(model),
     memberCount,
     toAssignment: (assign: LocalAssignment): SearchAssignment => {
       if (assign.length !== memberCount) throw new Error('Wrong team size')
@@ -738,6 +746,17 @@ export function prepareTeamStarts(
   return {
     evaluator,
     local,
+    fronts: () => {
+      const members = new Map(
+        evaluator.members.map(({ teamCharId }, i) => [teamCharId, i])
+      )
+      return createFrontSearch(
+        model,
+        compiled.nodes,
+        compiled.keys,
+        (key) => members.get(JSON.parse(key)[0])!
+      )
+    },
     initialState: async (resume) =>
       initialRegionState(
         { ...identity, context: await (context ??= identify()) },

@@ -96,7 +96,7 @@
   },
   "constructiveTeamOptimizer": {
     "title": "Team optimizer",
-    "notice": "Builds teams from the inventory; the equipped builds are not used. A strong team usually appears within a minute. The search then goes on until it proves that no team is better, or until you stop it: the proof can take very long, and a stopped search can be continued. Weapons and team settings stay as they are.",
+    "notice": "Builds teams from the inventory; the equipped builds are not used. The search goes on until it proves that no team is better, which usually takes less than a minute, or until you stop it. A stopped search can be continued. Weapons and team settings stay as they are.",
     "threads_one": "{{count}} thread",
     "threads_other": "{{count}} threads",
     "start": "Start from inventory",

@@ -37,6 +37,10 @@ export type TeamSearchCommand =
     }
   /** Run one start of the local search to its end. */
   | { command: 'start'; seed: number }
+  /** Look for the best team among whole builds until it is proven. */
+  | { command: 'fronts'; record?: number }
+  /** The objective of a new best team, for the thread searching fronts. */
+  | { command: 'newRecord'; record: number }
   /** Compute what every thread needs before it can search regions. */
   | { command: 'envelope' }
   /** Search inside the given open regions for about `ms`. */
@@ -57,7 +61,7 @@ export type TeamSearchReply =
   | { reply: 'loaded' }
   /** `starts`: whether the problem has a local search at all. */
   | { reply: 'prepared'; starts: boolean; initial?: RegionSearchState }
-  /** A start found a better team; `evaluation` is the calculator's. */
+  /** A better team; `evaluation` is the calculator's. */
   | {
       reply: 'record'
       team: SearchAssignment
@@ -66,6 +70,10 @@ export type TeamSearchReply =
     }
   /** The start ended in `value`, or found no team. */
   | { reply: 'startDone'; value?: LocalScore }
+  /** No team that the front search has not seen yet exceeds this. */
+  | { reply: 'frontsLimit'; limit: number }
+  /** `proven`: no team beats the best one; otherwise the search gave up. */
+  | { reply: 'frontsDone'; proven: boolean }
   | { reply: 'envelope'; envelope?: TeamEnvelope }
   | { reply: 'regionsDone'; result: RegionSlice }
   | { reply: 'error'; message: string }
@@ -98,13 +106,19 @@ export const emptyCounts = (): RegionSearchCounts => ({
 
 type Prepared = Pick<
   ReturnType<typeof prepareTeamStarts>,
-  'local' | 'initialState' | 'envelope'
+  'local' | 'fronts' | 'initialState' | 'envelope'
 > & {
   evaluator: Pick<PreparedTeamSearch['evaluator'], 'evaluate'>
   complete: (
     envelope?: TeamEnvelope
   ) => Promise<Pick<PreparedTeamSearch, 'options'>>
 }
+
+/**
+ * How long the front search keeps its thread before it looks for a new record,
+ * and how often it reports its limit.
+ */
+const FRONTS_PAUSE_MS = 250
 
 /** The search side of a worker, separate from `self` so tests can host it. */
 export function createTeamSearchHost(
@@ -114,6 +128,45 @@ export function createTeamSearchHost(
   let prepared: Prepared | undefined
   let envelope: TeamEnvelope | undefined
   let complete: ReturnType<Prepared['complete']> | undefined
+  /** Objective to beat for the front search. */
+  let record: number | undefined
+  const raiseRecord = (value: number | undefined) => {
+    if (value !== undefined && !(value <= record!)) record = value
+  }
+
+  /** True when the record is proven, false if the fronts cannot decide. */
+  async function searchFronts({ evaluator, local, fronts }: Prepared) {
+    const search = fronts?.()
+    if (!search || !local) return false
+    let paused = performance.now()
+    try {
+      for (const limit of search({
+        record: () => record,
+        onTeam: (assign) => {
+          const team = local.toAssignment(assign)
+          const evaluation = evaluator.evaluate(team)
+          const { objective, feasible } = evaluation
+          if (!feasible || !Number.isFinite(objective) || objective <= record!)
+            return
+          record = objective
+          const value = { deficit: 0, objective }
+          post({ reply: 'record', team, value, evaluation })
+        },
+      })) {
+        if (performance.now() - paused < FRONTS_PAUSE_MS) continue
+        if (limit !== undefined && Number.isFinite(limit))
+          post({ reply: 'frontsLimit', limit })
+        // lets a message with a new record in
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        paused = performance.now()
+      }
+      return true
+    } catch (error) {
+      // more builds than an array or a map can hold
+      if (error instanceof RangeError) return false
+      throw error
+    }
+  }
 
   async function handle(data: TeamSearchCommand) {
     if (data.command === 'prepare') {
@@ -128,6 +181,13 @@ export function createTeamSearchHost(
     }
     if (!prepared) throw new Error('The search was not prepared')
     switch (data.command) {
+      case 'newRecord':
+        raiseRecord(data.record)
+        return
+      case 'fronts':
+        raiseRecord(data.record)
+        post({ reply: 'frontsDone', proven: await searchFronts(prepared) })
+        return
       case 'start': {
         const { local, evaluator } = prepared
         if (!local) throw new Error('The problem has no local search')
