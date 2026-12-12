@@ -25,6 +25,20 @@ const createDbMetaSchema = (defaultName: string) =>
       .transform((k) => (k && isCharacterKey(k) ? k : undefined)),
   })
 
+/**
+ * Building a schema is expensive, and this entry is validated after every
+ * change in the database: thousands of times during an import.
+ */
+const schemas = new Map<string, ReturnType<typeof createDbMetaSchema>>()
+function dbMetaSchema(defaultName: string) {
+  let schema = schemas.get(defaultName)
+  if (!schema) {
+    schema = createDbMetaSchema(defaultName)
+    schemas.set(defaultName, schema)
+  }
+  return schema
+}
+
 // Type derived from schema
 export type IDBMeta = z.infer<ReturnType<typeof createDbMetaSchema>>
 
@@ -39,13 +53,13 @@ export class DBMetaEntry extends DataEntry<
     super(
       database,
       'dbMeta',
-      (db) => createDbMetaSchema(defaultName(db)).parse({}),
+      (db) => dbMetaSchema(defaultName(db)).parse({}),
       'dbMeta'
     )
   }
   override validate(obj: unknown): IDBMeta | undefined {
     const defaultName = `Database ${this.database.storage.getDBIndex()}`
-    const result = createDbMetaSchema(defaultName).safeParse(obj)
+    const result = dbMetaSchema(defaultName).safeParse(obj)
     return result.success ? result.data : undefined
   }
   override importGOOD(go: IGO & IGOOD, _result: ImportResult): void {

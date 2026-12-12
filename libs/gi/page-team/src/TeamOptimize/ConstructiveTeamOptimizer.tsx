@@ -2,7 +2,8 @@ import {
   useDataManagerEntries,
   useDataManagerValues,
 } from '@genshin-optimizer/common/database-ui'
-import { CardThemed } from '@genshin-optimizer/common/ui'
+import { CardThemed, DropdownButton } from '@genshin-optimizer/common/ui'
+import { range, timeString } from '@genshin-optimizer/common/util'
 import { allArtifactSlotKeys } from '@genshin-optimizer/gi/consts'
 import type { TeamRegionCheckpoint } from '@genshin-optimizer/gi/db'
 import { useDatabase, useTeam } from '@genshin-optimizer/gi/db-ui'
@@ -10,6 +11,7 @@ import {
   ArtifactCardNano,
   evaluateCurrentTeamTarget,
   exportTeamProblem,
+  provenLimit,
   type RegionSearchEvent,
   runPersistedConstructiveTeamSearch,
   runTeamSearchInWorkers,
@@ -97,15 +99,14 @@ export default function ConstructiveTeamOptimizer({
   }, [database, t, team, teamChars])
   const [objective, setObjective] = useState('')
   const [constraints, setConstraints] = useState<ConstraintRow[]>([])
-  const [budget, setBudget] = useState('2000')
-  const [runBudget, setRunBudget] = useState(0)
   const [runConfig, setRunConfig] = useState<TeamRegionCheckpoint['config']>()
   const [event, setEvent] = useState<RegionSearchEvent & { runId: string }>()
   const [selectedRunId, setSelectedRunId] = useState('')
   const [error, setError] = useState('')
   const [running, setRunning] = useState(false)
   const [starts, setStarts] = useState<TeamSearchStarts>()
-  const [threads] = useNumWorkers()
+  const [time, setTime] = useState<RunTime>()
+  const [threads, nativeThreads, setThreads] = useNumWorkers()
   const abort = useRef<AbortController>()
   const mounted = useRef(true)
   // Saved searches from earlier versions were never removed; bring them
@@ -159,16 +160,16 @@ export default function ConstructiveTeamOptimizer({
 
   async function run(resume: boolean) {
     const savedRun = resume ? saved : undefined
-    const maxRegions = Number(budget)
     const config = savedRun?.[1].config ?? settings()
-    if (!Number.isSafeInteger(maxRegions) || maxRegions <= 0 || !config) {
+    if (!config) {
       setError(t('constructiveTeamOptimizer.invalidSettings'))
       return
     }
     const controller = new AbortController()
     abort.current = controller
     setRunning(true)
-    setRunBudget(maxRegions)
+    const started = { before: savedRun?.[1].elapsedMs ?? 0, start: Date.now() }
+    setTime(started)
     setRunConfig(config)
     setError('')
     setEvent(undefined)
@@ -180,13 +181,12 @@ export default function ConstructiveTeamOptimizer({
         config.objective,
         config.constraints,
         {
-          maxRegions,
-          progressEvery: 100,
           signal: controller.signal,
           resumeId: savedRun?.[0],
-          search: (db, id, target, limits, searchOptions) =>
+          search: (db, id, target, limits, { signal, resume }) =>
             runTeamSearchInWorkers(db, id, target, limits, {
-              ...searchOptions,
+              signal,
+              resume,
               threads,
               onStarts: (update) => {
                 if (mounted.current) setStarts(update)
@@ -203,7 +203,10 @@ export default function ConstructiveTeamOptimizer({
       if (mounted.current)
         setError(failure instanceof Error ? failure.message : String(failure))
     } finally {
-      if (mounted.current) setRunning(false)
+      if (mounted.current) {
+        setRunning(false)
+        setTime({ ...started, end: Date.now() })
+      }
       abort.current = undefined
     }
   }
@@ -342,14 +345,6 @@ export default function ConstructiveTeamOptimizer({
               >
                 {t('constructiveTeamOptimizer.addConstraint')}
               </Button>
-              <TextField
-                size="small"
-                label={t('constructiveTeamOptimizer.budget')}
-                value={budget}
-                onChange={(e) => setBudget(e.target.value)}
-                disabled={running}
-                type="number"
-              />
               {savedRuns.length > 0 && (
                 <Box display="flex" gap={1} alignItems="center">
                   <TextField
@@ -362,6 +357,7 @@ export default function ConstructiveTeamOptimizer({
                     onChange={(e) => {
                       setSelectedRunId(e.target.value)
                       setEvent(undefined)
+                      setTime(undefined)
                     }}
                   >
                     {savedRuns.map(([id, checkpoint]) => (
@@ -389,6 +385,7 @@ export default function ConstructiveTeamOptimizer({
                       database.teamOptimizerCheckpoints.remove(saved[0])
                       setSelectedRunId('')
                       setEvent(undefined)
+                      setTime(undefined)
                     }}
                   >
                     <DeleteForeverIcon />
@@ -402,6 +399,18 @@ export default function ConstructiveTeamOptimizer({
 
       {/* Middle: controls and progress */}
       <ButtonGroup>
+        <DropdownButton
+          disabled={running}
+          title={t('constructiveTeamOptimizer.threads', { count: threads })}
+        >
+          {range(1, nativeThreads)
+            .reverse()
+            .map((count) => (
+              <MenuItem key={count} onClick={() => setThreads(count)}>
+                {t('constructiveTeamOptimizer.threads', { count })}
+              </MenuItem>
+            ))}
+        </DropdownButton>
         <Button
           color={running ? 'error' : 'success'}
           startIcon={running ? <CloseIcon /> : <TrendingUpIcon />}
@@ -433,8 +442,8 @@ export default function ConstructiveTeamOptimizer({
         state={state}
         status={status}
         running={running}
-        runBudget={runBudget}
         starts={starts}
+        time={time ?? (saved && { before: saved[1].elapsedMs })}
       />
       {error && <Alert severity="error">{error}</Alert>}
       {!running && !event && saved?.[1].status === 'failed' && (
@@ -452,86 +461,107 @@ export default function ConstructiveTeamOptimizer({
           )}
         />
       )}
-      {state && !state.best && (
+      {state && !state.best && status !== 'exhausted' && (
         <Typography>{t('constructiveTeamOptimizer.noSolution')}</Typography>
       )}
     </Box>
   )
 }
 
+/** Time of earlier runs of this search, and when this run began and ended. */
+type RunTime = { before: number; start?: number; end?: number }
+
+function ElapsedTime({ before, start, end }: RunTime) {
+  const [now, setNow] = useState(Date.now)
+  const ticking = start !== undefined && end === undefined
+  useEffect(() => {
+    if (!ticking) return undefined
+    setNow(Date.now())
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [ticking])
+  const current = start === undefined ? 0 : Math.max(0, (end ?? now) - start)
+  return <>{timeString(before + current)}</>
+}
+
 function ProgressCard({
   state,
   status,
   running,
-  runBudget,
   starts,
+  time,
 }: {
   state: RegionSearchEvent['state'] | undefined
   status: string | undefined
   running: boolean
-  runBudget: number
   starts: TeamSearchStarts | undefined
+  time: RunTime | undefined
 }) {
   const { t } = useTranslation('page_team')
-  const accounting = state?.accounting
-  const total = accounting ? BigInt(accounting.total) : BigInt(0)
-  const basisPoints =
-    accounting && total > BigInt(0)
-      ? ((total - BigInt(accounting.remaining)) * BigInt(10000)) / total
-      : undefined
-  const progress =
-    running && runBudget && state
-      ? Math.min(100, (100 * state.counts.regions) / runBudget)
-      : status === 'exhausted' || status === 'budget'
-        ? 100
-        : undefined
+  const exhausted = status === 'exhausted'
+  const best = state?.best?.evaluation.objective
+  const limit = state && !exhausted ? provenLimit(state) : undefined
   return (
     <CardThemed bgt="light">
       <CardContent sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+        {/* How much is left cannot be known, so there is no percentage. */}
         <LinearProgress
-          variant={running && !state ? 'indeterminate' : 'determinate'}
-          value={progress ?? 0}
-          color={status === 'exhausted' ? 'success' : 'primary'}
+          variant={running ? 'indeterminate' : 'determinate'}
+          value={exhausted ? 100 : 0}
+          color={exhausted ? 'success' : 'primary'}
         />
-        {!state ? (
+        {!state && !running ? (
           <Typography color="text.secondary">
-            {!running
-              ? t('constructiveTeamOptimizer.noRun')
-              : !starts?.prepared
-                ? t('constructiveTeamOptimizer.preparing')
-                : `${t('constructiveTeamOptimizer.starts', {
-                    count: starts.finished,
-                    agreement: starts.agreement,
-                  })} ${
-                    starts.best?.feasible
-                      ? t('constructiveTeamOptimizer.startsBest', {
-                          value: starts.best.objective.toLocaleString(),
-                        })
-                      : t('constructiveTeamOptimizer.noSolution')
-                  }`}
+            {t('constructiveTeamOptimizer.noRun')}
           </Typography>
         ) : (
           <>
             <Typography>
-              {t('teamOptimizer.status')}:{' '}
-              {t(`constructiveTeamOptimizer.statuses.${status ?? 'running'}`)};{' '}
-              {t('constructiveTeamOptimizer.regions')}: {state.counts.regions}
-              {running && runBudget ? ` / ${runBudget}` : ''};{' '}
-              {t('teamOptimizer.verified')}: {state.counts.verified};{' '}
-              {t('teamOptimizer.infeasible')}: {state.counts.infeasible}
+              {running
+                ? starts?.prepared
+                  ? t('constructiveTeamOptimizer.searching')
+                  : t('constructiveTeamOptimizer.preparing')
+                : exhausted
+                  ? t(
+                      `constructiveTeamOptimizer.${best === undefined ? 'noTeam' : 'proven'}`
+                    )
+                  : `${t(`constructiveTeamOptimizer.statuses.${status}`)}.`}
+              {time && (
+                <>
+                  {' '}
+                  {t('constructiveTeamOptimizer.elapsed')}:{' '}
+                  <ElapsedTime {...time} />
+                </>
+              )}
             </Typography>
-            {accounting && (
+            {limit !== undefined && (
+              <Typography>
+                {t('constructiveTeamOptimizer.limit', {
+                  value: limit.toLocaleString(undefined, {
+                    maximumSignificantDigits: 6,
+                  }),
+                })}
+                {best !== undefined &&
+                  best > 0 &&
+                  ` (+${((limit / best - 1) * 100).toFixed(1)}%)`}
+              </Typography>
+            )}
+            {starts?.prepared && starts.finished > 0 && (
               <Typography variant="body2" color="text.secondary">
-                {t('constructiveTeamOptimizer.cartesianNotice')}{' '}
-                {basisPoints !== undefined &&
-                  `${basisPoints / BigInt(100)}.${(basisPoints % BigInt(100))
-                    .toString()
-                    .padStart(2, '0')}% - `}
-                {t('constructiveTeamOptimizer.checked')}: {accounting.checked};{' '}
-                {t('constructiveTeamOptimizer.excluded')}: {accounting.excluded}
-                ; {t('constructiveTeamOptimizer.remaining')}:{' '}
-                {accounting.remaining}; {t('constructiveTeamOptimizer.total')}:{' '}
-                {accounting.total}
+                {t('constructiveTeamOptimizer.starts', {
+                  count: starts.finished,
+                  agreement: starts.agreement,
+                })}
+              </Typography>
+            )}
+            {!!state?.counts.regions && (
+              <Typography variant="body2" color="text.secondary">
+                {t('constructiveTeamOptimizer.regions')}:{' '}
+                {state.counts.regions.toLocaleString()};{' '}
+                {t('constructiveTeamOptimizer.openRegions')}:{' '}
+                {state.frontier.length.toLocaleString()};{' '}
+                {t('teamOptimizer.verified')}:{' '}
+                {state.counts.verified.toLocaleString()}
               </Typography>
             )}
           </>

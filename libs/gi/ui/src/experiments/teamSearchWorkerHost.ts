@@ -5,14 +5,17 @@ import {
   type PreparedTeamSearch,
   prepareTeamStarts,
   runLocalStart,
+  type TeamEnvelope,
 } from './teamConstructiveSearch'
 import type { LocalScore } from './teamLocalSearch'
 import {
-  type RegionSearchEvent,
+  type RegionSearchCounts,
   type RegionSearchState,
   searchTeamRegions,
+  UNKNOWN_BOUND,
 } from './teamRegionSearch'
-import type { SearchAssignment } from './teamSearchTypes'
+import { createSearchSpace, type SearchRegion } from './teamSearchSpace'
+import type { SearchAssignment, SearchEvaluation } from './teamSearchTypes'
 
 /** Everything a search thread needs; the same in every thread of a run. */
 export type TeamSearchProblem = {
@@ -23,90 +26,135 @@ export type TeamSearchProblem = {
 }
 
 export type TeamSearchCommand =
-  /** `regions`: this thread will search regions, not only run starts. */
-  | { command: 'prepare'; problem: TeamSearchProblem; regions: boolean }
-  /** Run one start of the local search for at most `ms`. */
-  | { command: 'start'; seed: number; ms: number }
+  /**
+   * Must come first. `initial` also asks for the state before the first
+   * region, with the saved search to check, if any.
+   */
+  | {
+      command: 'prepare'
+      problem: TeamSearchProblem
+      initial?: { resume?: RegionSearchState }
+    }
+  /** Run one start of the local search to its end. */
+  | { command: 'start'; seed: number }
+  /** Compute what every thread needs before it can search regions. */
+  | { command: 'envelope' }
+  /** Search inside the given open regions for about `ms`. */
   | {
       command: 'regions'
-      seeds: SearchAssignment[]
-      resume?: RegionSearchState
-      maxRegions: number
-      progressEvery: number
+      /** Needed once per thread, unless the thread computed it itself. */
+      envelope?: TeamEnvelope
+      frontier: SearchRegion[]
+      bounds: number[]
+      best?: RegionSearchState['best']
+      /** Close regions rather than open new ones: the lowest bound first. */
+      closing: boolean
+      ms: number
     }
-  /** Ends the region search, also one that has not begun. */
-  | { command: 'cancel' }
 
 export type TeamSearchReply =
   /** The thread's code is loaded; sent once, before anything else. */
   | { reply: 'loaded' }
   /** `starts`: whether the problem has a local search at all. */
-  | { reply: 'prepared'; starts: boolean }
+  | { reply: 'prepared'; starts: boolean; initial?: RegionSearchState }
+  /** A start found a better team; `evaluation` is the calculator's. */
   | {
       reply: 'record'
-      seed: number
       team: SearchAssignment
       value: LocalScore
+      evaluation: SearchEvaluation
     }
-  /** `complete` is false when the time ran out inside the start. */
-  | { reply: 'startDone'; seed: number; value?: LocalScore; complete: boolean }
-  | { reply: 'event'; event: RegionSearchEvent }
+  /** The start ended in `value`, or found no team. */
+  | { reply: 'startDone'; value?: LocalScore }
+  | { reply: 'envelope'; envelope?: TeamEnvelope }
+  | { reply: 'regionsDone'; result: RegionSlice }
   | { reply: 'error'; message: string }
+
+/** What became of the regions a thread was given. */
+export type RegionSlice = {
+  /** The parts that are still open, with their bounds. */
+  frontier: SearchRegion[]
+  bounds: number[]
+  counts: RegionSearchCounts
+  /** Cartesian points checked and excluded. */
+  checked: string
+  excluded: string
+  best?: RegionSearchState['best']
+}
+
+export const emptyCounts = (): RegionSearchCounts => ({
+  regions: 0,
+  incompatible: 0,
+  setRejected: 0,
+  verified: 0,
+  infeasible: 0,
+  maxFixed: 0,
+  matchingPrunedItems: 0,
+  setPrunedItems: 0,
+  groupSplits: 0,
+  boundRejected: 0,
+  boundPrunedItems: 0,
+})
+
+type Prepared = Pick<
+  ReturnType<typeof prepareTeamStarts>,
+  'local' | 'initialState' | 'envelope'
+> & {
+  evaluator: Pick<PreparedTeamSearch['evaluator'], 'evaluate'>
+  complete: (
+    envelope?: TeamEnvelope
+  ) => Promise<Pick<PreparedTeamSearch, 'options'>>
+}
 
 /** The search side of a worker, separate from `self` so tests can host it. */
 export function createTeamSearchHost(
   post: (reply: TeamSearchReply) => void,
-  prepare: (problem: TeamSearchProblem) => {
-    local?: PreparedTeamSearch['local']
-    complete: () => Promise<Pick<PreparedTeamSearch, 'options'>>
-  } = prepareProblem
+  prepare: (problem: TeamSearchProblem) => Prepared = prepareProblem
 ) {
-  const controller = new AbortController()
-  let local: PreparedTeamSearch['local']
-  let regions: ReturnType<ReturnType<typeof prepare>['complete']> | undefined
+  let prepared: Prepared | undefined
+  let envelope: TeamEnvelope | undefined
+  let complete: ReturnType<Prepared['complete']> | undefined
 
   async function handle(data: TeamSearchCommand) {
+    if (data.command === 'prepare') {
+      prepared = prepare(data.problem)
+      post({
+        reply: 'prepared',
+        starts: !!prepared.local,
+        initial:
+          data.initial && (await prepared.initialState(data.initial.resume)),
+      })
+      return
+    }
+    if (!prepared) throw new Error('The search was not prepared')
     switch (data.command) {
-      case 'cancel':
-        controller.abort()
-        return
-      case 'prepare': {
-        const prepared = prepare(data.problem)
-        local = prepared.local
-        if (data.regions) {
-          regions = prepared.complete()
-          await regions
-        }
-        post({ reply: 'prepared', starts: !!local })
-        return
-      }
       case 'start': {
-        if (!local) throw new Error('The search was not prepared for starts')
-        const deadline = performance.now() + data.ms
-        const { seed } = data
-        const shouldStop = () => performance.now() > deadline
-        const value = await runLocalStart(local, seed, {
-          shouldStop,
+        const { local, evaluator } = prepared
+        if (!local) throw new Error('The problem has no local search')
+        const value = await runLocalStart(local, data.seed, {
+          shouldStop: () => false,
           onRecord: (team, value) =>
-            post({ reply: 'record', seed, team, value }),
+            post({
+              reply: 'record',
+              team,
+              value,
+              evaluation: evaluator.evaluate(team),
+            }),
         })
-        post({ reply: 'startDone', seed, value, complete: !shouldStop() })
+        post({ reply: 'startDone', value })
         return
       }
-      case 'regions': {
-        const search = await regions
-        if (!search) throw new Error('The search was not prepared')
-        const { seeds, resume, maxRegions, progressEvery } = data
-        for await (const event of searchTeamRegions({
-          ...search.options,
-          seeds,
-          resume,
-          maxRegions,
-          progressEvery,
-          signal: controller.signal,
-        }))
-          post({ reply: 'event', event })
-      }
+      case 'envelope':
+        envelope = prepared.envelope?.()
+        post({ reply: 'envelope', envelope })
+        return
+      case 'regions':
+        envelope ??= data.envelope
+        complete ??= prepared.complete(envelope)
+        post({
+          reply: 'regionsDone',
+          result: await searchSlice((await complete).options, data),
+        })
     }
   }
   post({ reply: 'loaded' })
@@ -120,6 +168,56 @@ export function createTeamSearchHost(
       })
     }
   }
+}
+
+async function searchSlice(
+  options: PreparedTeamSearch['options'],
+  {
+    frontier,
+    bounds,
+    best,
+    closing,
+    ms,
+  }: Extract<TeamSearchCommand, { command: 'regions' }>
+): Promise<RegionSlice> {
+  // A search of its own in which everything outside the regions is excluded.
+  const space = createSearchSpace(options.variables, options.context)
+  const size = frontier.reduce(
+    (sum, region) => sum + space.regionSize(region),
+    BigInt(0)
+  )
+  const outside = space.total - size
+  for await (const { kind, state } of searchTeamRegions({
+    ...options,
+    trackCartesian: true,
+    maxMs: ms,
+    ...(closing && { frontierLimit: 0 }),
+    resume: {
+      domains: space.identity,
+      frontier,
+      bounds,
+      counts: emptyCounts(),
+      accounting: {
+        total: space.total.toString(),
+        checked: '0',
+        excluded: outside.toString(),
+        remaining: size.toString(),
+      },
+      best,
+    },
+  })) {
+    if (kind !== 'finished') continue
+    const { checked, excluded } = state.accounting!
+    return {
+      frontier: state.frontier,
+      bounds: state.bounds ?? state.frontier.map(() => UNKNOWN_BOUND),
+      counts: state.counts,
+      checked,
+      excluded: (BigInt(excluded) - outside).toString(),
+      best: state.best,
+    }
+  }
+  throw new Error('Region search did not finish')
 }
 
 function prepareProblem(problem: TeamSearchProblem) {

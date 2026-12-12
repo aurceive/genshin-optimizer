@@ -1,14 +1,19 @@
 import type { ArtCharDatabase } from '@genshin-optimizer/gi/db'
 import { createTeamSearchWorker } from './createTeamSearchWorker.mjs'
 import type { TeamTargetSpec } from './teamCandidate'
+import { createStartRecords, type TeamEnvelope } from './teamConstructiveSearch'
 import {
-  createStartRecords,
-  LOCAL_SEARCH_MS,
-  needsStartingRecord,
-} from './teamConstructiveSearch'
-import type { RegionSearchEvent, RegionSearchOptions } from './teamRegionSearch'
-import type { SearchAssignment } from './teamSearchTypes'
+  extremeBound,
+  FRONTIER_LIMIT,
+  improvementThreshold,
+  type RegionSearchCounts,
+  type RegionSearchEvent,
+  type RegionSearchState,
+  UNKNOWN_BOUND,
+} from './teamRegionSearch'
+import type { SearchRegion } from './teamSearchSpace'
 import type {
+  RegionSlice,
   TeamSearchCommand,
   TeamSearchProblem,
   TeamSearchReply,
@@ -22,7 +27,7 @@ export type TeamSearchPort = {
   onerror: ((event: ErrorEvent) => void) | null
 }
 
-/** State of the search for a starting record, before the regions begin. */
+/** Progress of the independent starts of the local search. */
 export type TeamSearchStarts = {
   /** False while the threads are still building the problem. */
   prepared: boolean
@@ -32,46 +37,81 @@ export type TeamSearchStarts = {
   best?: { objective: number; feasible: boolean }
 }
 
-/** Time a thread gets to report after its own deadline has passed. */
-const GRACE_MS = 5_000
-/** More threads do not help: the search ends once three starts agree. */
-const MAX_START_THREADS = 4
+/** Starts run at once while there is no agreement; three must agree. */
+const MAX_STARTS = 4
+/**
+ * For this long the starts looking for a record have the processor to
+ * themselves: more busy threads than cores slow them down by half, and regions
+ * can hardly be closed without a record anyway. Starts that take longer than
+ * this may never end, so then the regions go on beside them.
+ */
+const STARTS_ALONE_MS = 60_000
+/**
+ * Starts without a better team after which regions go first even without
+ * agreement: the starts may be unable to reach a team the regions found.
+ */
+const FRUITLESS_STARTS = 10
+/**
+ * Once the starts agree, they go on with this share of the regions' time: a
+ * search may run for hours, and only another start can find a team that the
+ * first ones all missed while the regions are still far from it.
+ */
+const START_SHARE = 0.1
+/**
+ * Regions go to a thread for this long. While regions are opened the slices
+ * are short: threads then stay close to the highest bound overall, and all of
+ * them soon have something to do. Closing them needs no such coordination.
+ */
+const OPENING_MS = 50
+const CLOSING_MS = 500
+/**
+ * The most regions one thread gets at a time: enough to fill its slice even
+ * when each is soon decided, since it picks the best of them first anyway.
+ */
+const SLICE_REGIONS = 32
+const PROGRESS_EVERY_MS = 500
 
-/** The thread that runs the covering search; the others run starts. */
-const REGIONS = 0
+type Job =
+  | { kind: 'start'; since: number }
+  | { kind: 'envelope' }
+  | {
+      kind: 'regions'
+      since: number
+      frontier: SearchRegion[]
+      bounds: number[]
+    }
 
-type Message =
-  | { from: number; reply: TeamSearchReply }
-  | { from: 'abort' | 'timeout' }
+type Message = { from: number; reply: TeamSearchReply } | { from: 'abort' }
 
 /**
- * The constructive search off this thread: one worker runs the covering
- * search, the others run independent starts of the local search in parallel
- * until enough of them agree. Yields the same events as
- * `runConstructiveTeamSearch`; a run stopped before its first record yields
- * nothing.
+ * The constructive search off this thread, until it is exhausted or stopped.
+ * This thread keeps the open regions and the best team; every worker asks for
+ * one job at a time: a start of the local search or a slice of the region
+ * search. A new best team from either side prunes the regions of all threads.
+ *
+ * Starts go first, because a good record is what lets regions be closed; the
+ * threads they leave free search regions meanwhile. A state can be saved at
+ * any time: regions that a thread is working on count as still open.
  */
 export async function* runTeamSearchInWorkers(
   database: ArtCharDatabase,
   teamId: string,
   objective: TeamTargetSpec,
   constraints: { target: TeamTargetSpec; minimum: number }[],
-  options: Pick<
-    RegionSearchOptions,
-    'maxRegions' | 'progressEvery' | 'signal' | 'resume'
-  > & {
-    /** Threads to use; the starts get all but one, at least one. */
+  options: {
     threads: number
-    localSearchMs?: number
+    signal?: AbortSignal
+    resume?: RegionSearchState
+    frontierLimit?: number
     onStarts?: (starts: TeamSearchStarts) => void
     createWorker?: () => TeamSearchPort
   }
 ): AsyncGenerator<RegionSearchEvent> {
-  const { signal } = options
+  const { signal, resume, frontierLimit = FRONTIER_LIMIT } = options
+  const threads = Math.max(1, options.threads)
   const createWorker: () => TeamSearchPort =
     options.createWorker ?? createTeamSearchWorker
-  const aborted = () => !!signal?.aborted
-  if (aborted()) return
+  if (signal?.aborted) return
   const good = database.exportGOOD()
   delete good.teamOptimizerCheckpoints
   const problem: TeamSearchProblem = {
@@ -97,18 +137,17 @@ export async function* runTeamSearchInWorkers(
       throw new Error(message.reply.message)
     return message
   }
+
   // Threads load one after another: in development each fetches thousands of
   // modules, and loading all at once exhausts the browser's connections.
-  const workers = new Map<number, TeamSearchPort>()
-  let toLaunch: number[] = []
-  function launchNext() {
-    const id = toLaunch.shift()
-    if (id === undefined) return
+  const workers: TeamSearchPort[] = []
+  function launch() {
+    const id = workers.length
     const worker = createWorker()
-    workers.set(id, worker)
+    workers.push(worker)
     worker.onmessage = ({ data }) => {
-      if (data.reply === 'loaded') launchNext()
-      else push({ from: id, reply: data })
+      if (data.reply !== 'loaded') push({ from: id, reply: data })
+      else if (workers.length < threads) launch()
     }
     worker.onerror = (event) =>
       push({
@@ -121,119 +160,272 @@ export async function* runTeamSearchInWorkers(
     worker.postMessage({
       command: 'prepare',
       problem,
-      regions: id === REGIONS,
+      ...(id === 0 && { initial: { resume } }),
     })
   }
-  const onAbort = () => push({ from: 'abort' })
-  signal?.addEventListener('abort', onAbort)
-  let timer: ReturnType<typeof setTimeout> | undefined
 
-  async function findSeeds(ms: number): Promise<SearchAssignment[]> {
-    const count = Math.min(MAX_START_THREADS, Math.max(1, options.threads - 1))
-    // the region thread early, so it is ready when the starts are done
-    toLaunch = [
-      1,
-      REGIONS,
-      ...Array.from({ length: count - 1 }, (_, i) => i + 2),
-    ]
-    launchNext()
-    const records = createStartRecords<SearchAssignment>()
-    let deadline: number | undefined
-    let seed = 0
-    let active = 0
-    const report = () =>
-      options.onStarts?.({
-        prepared: deadline !== undefined,
-        finished: records.finished,
-        agreement: records.agreement,
-        best: records.best && {
+  let state: RegionSearchState | undefined
+  const jobs = new Map<number, Job>()
+  const idle = new Set<number>()
+
+  // --- starts
+  const records = createStartRecords<unknown>()
+  /** The best team that the calculator confirmed. */
+  let best = resume?.best
+  if (best) records.record(undefined, scoreOf(best))
+  /** A resumed search already has its starts behind it, until proven wrong. */
+  let settled = !!best
+  let canStart = false
+  /** Starts finished since the best team last changed. */
+  let fruitless = 0
+  let seed = 0
+  let startMs = 0
+  let regionMs = 0
+  const activeStarts = () =>
+    [...jobs.values()].filter(({ kind }) => kind === 'start').length
+  const reportStarts = () =>
+    options.onStarts?.({
+      prepared: idle.size + jobs.size > 0,
+      finished: records.finished,
+      agreement: records.agreement,
+      ...(records.best && {
+        best: {
           objective: records.best.value.objective,
           feasible: records.best.value.deficit === 0,
         },
-      })
-    report()
-    function assign(worker: number) {
-      const left = deadline! - performance.now()
-      if (left <= 0) return
-      active++
-      workers
-        .get(worker)!
-        .postMessage({ command: 'start', seed: seed++, ms: left })
+      }),
+    })
+
+  // --- regions
+  let envelope: { value?: TeamEnvelope } | undefined
+  const hasEnvelope = new Set<number>()
+  function close(kind: 'checked' | 'excluded', size: bigint) {
+    const accounting = state!.accounting!
+    state!.accounting = {
+      ...accounting,
+      [kind]: (BigInt(accounting[kind]) + size).toString(),
+      remaining: (BigInt(accounting.remaining) - size).toString(),
     }
-    while (!records.done && !aborted()) {
-      const message = await next()
-      if (!('reply' in message)) break // aborted or out of time
-      const { from, reply } = message
-      if (from === REGIONS) continue // the region thread is ready and waits
-      if (reply.reply === 'prepared') {
-        if (!reply.starts) break
-        if (deadline === undefined) {
-          deadline = performance.now() + ms
-          timer = setTimeout(() => push({ from: 'timeout' }), ms + GRACE_MS)
-        }
-        assign(from)
-      } else if (reply.reply === 'record')
-        records.record(reply.team, reply.value)
-      else if (reply.reply === 'startDone') {
-        active--
-        if (reply.complete) records.finish(reply.value)
-        if (!records.done) assign(from)
-        if (!active) break
-      }
-      report()
+  }
+  /** Takes the team if it beats the best one, and closes what it beats. */
+  function improve(team: NonNullable<RegionSearchState['best']>): boolean {
+    if (
+      !team.evaluation.feasible ||
+      !Number.isFinite(team.evaluation.objective) ||
+      (best && team.evaluation.objective <= best.evaluation.objective)
+    )
+      return false
+    best = team
+    settled = false
+    fruitless = 0
+    closeBeaten()
+    return true
+  }
+  function closeBeaten() {
+    if (!state || !best) return
+    state.best = best
+    const threshold = improvementThreshold(best.evaluation.objective)
+    const open = state.bounds!.map((bound) => bound > threshold)
+    let closed = BigInt(0)
+    state.frontier.forEach((region, i) => {
+      if (!open[i]) closed += sizeOf(region)
+    })
+    if (!closed) return
+    close('excluded', closed)
+    state.frontier = state.frontier.filter((_, i) => open[i])
+    state.bounds = state.bounds!.filter((_, i) => open[i])
+  }
+  function merge(slice: RegionSlice) {
+    close('checked', BigInt(slice.checked))
+    close('excluded', BigInt(slice.excluded))
+    state!.counts = addCounts(state!.counts, slice.counts)
+    state!.frontier.push(...slice.frontier)
+    state!.bounds!.push(...slice.bounds)
+  }
+  const regionJobs = () =>
+    [...jobs.values()].flatMap((job) => (job.kind === 'regions' ? [job] : []))
+  /** The state as if the regions being searched had not been touched. */
+  function snapshot(): RegionSearchState {
+    const active = regionJobs()
+    return {
+      ...state!,
+      counts: { ...state!.counts },
+      frontier: [...state!.frontier, ...active.flatMap((j) => j.frontier)],
+      bounds: [...state!.bounds!, ...active.flatMap((j) => j.bounds)],
     }
-    clearTimeout(timer)
-    toLaunch = []
-    for (const [id, worker] of workers)
-      if (id !== REGIONS) {
-        worker.terminate()
-        workers.delete(id)
-      }
-    // late messages of the stopped threads
-    const kept = inbox.filter(({ from }) => from === REGIONS)
-    inbox.splice(0, inbox.length, ...kept)
-    const best = records.best
-    return best?.value.deficit === 0 ? [best.team] : []
+  }
+  function takeRegions() {
+    const { frontier, bounds } = state!
+    const open =
+      frontier.length +
+      regionJobs().reduce((sum, job) => sum + job.frontier.length, 0)
+    const closing = open >= frontierLimit
+    const count = Math.min(
+      SLICE_REGIONS,
+      Math.ceil(frontier.length / (2 * threads))
+    )
+    const taken: { frontier: SearchRegion[]; bounds: number[] } = {
+      frontier: [],
+      bounds: [],
+    }
+    for (let k = 0; k < count; k++) {
+      const i = extremeBound(bounds!, closing)
+      taken.frontier.push(...frontier.splice(i, 1))
+      taken.bounds.push(...bounds!.splice(i, 1))
+    }
+    return { ...taken, closing, ms: closing ? CLOSING_MS : OPENING_MS }
   }
 
-  try {
-    const ms = options.localSearchMs ?? LOCAL_SEARCH_MS
-    const seeds =
-      ms > 0 && needsStartingRecord(options.resume) ? await findSeeds(ms) : []
-    if (aborted() && !seeds.length) return
-    if (!workers.has(REGIONS)) {
-      toLaunch = [REGIONS]
-      launchNext()
+  // --- jobs
+  let aloneUntil = Number.POSITIVE_INFINITY
+  function assign(id: number) {
+    const post = (command: TeamSearchCommand) =>
+      workers[id].postMessage(command)
+    const since = performance.now()
+    const start = () => {
+      if (!seed) aloneUntil = since + STARTS_ALONE_MS
+      jobs.set(id, { kind: 'start', since })
+      post({ command: 'start', seed: seed++ })
     }
-    const regions = workers.get(REGIONS)!
-    if (aborted()) regions.postMessage({ command: 'cancel' })
-    regions.postMessage({
-      command: 'regions',
-      seeds,
-      resume: options.resume,
-      maxRegions: options.maxRegions,
-      progressEvery: options.progressEvery,
-    })
+    const starts = activeStarts()
+    const searching =
+      canStart && !settled && !records.done && fruitless < FRUITLESS_STARTS
+    if (searching && !starts) start()
+    else if (
+      !envelope &&
+      ![...jobs.values()].some(({ kind }) => kind === 'envelope')
+    ) {
+      jobs.set(id, { kind: 'envelope' })
+      post({ command: 'envelope' })
+    } else if (searching && starts < MAX_STARTS) start()
+    else if (!envelope || !state?.frontier.length) return false
+    else if (searching && starts && since < aloneUntil) return false
+    else if (canStart && !starts && startMs < START_SHARE * regionMs) start()
+    else {
+      const { ms, closing, ...regions } = takeRegions()
+      jobs.set(id, { kind: 'regions', since, ...regions })
+      post({
+        command: 'regions',
+        ...regions,
+        ...(!hasEnvelope.has(id) && { envelope: envelope.value }),
+        best,
+        closing,
+        ms,
+      })
+      hasEnvelope.add(id)
+    }
+    return true
+  }
+
+  /** Books a reply; true when it brought a new best team. */
+  function receive(from: number, reply: TeamSearchReply): boolean {
+    const job = jobs.get(from)
+    const finish = () => {
+      jobs.delete(from)
+      idle.add(from)
+    }
+    switch (reply.reply) {
+      case 'prepared': {
+        canStart ||= reply.starts
+        finish()
+        if (!reply.initial) return false
+        state = { ...reply.initial }
+        state.bounds ??= state.frontier.map(() => UNKNOWN_BOUND)
+        closeBeaten()
+        return !!best
+      }
+      case 'record': {
+        records.record(undefined, reply.value)
+        return improve({ assignment: reply.team, evaluation: reply.evaluation })
+      }
+      case 'startDone':
+        records.finish(reply.value)
+        fruitless++
+        if (job?.kind === 'start') startMs += performance.now() - job.since
+        finish()
+        return false
+      case 'envelope':
+        envelope = { value: reply.envelope }
+        hasEnvelope.add(from)
+        finish()
+        return false
+      case 'regionsDone': {
+        if (job?.kind === 'regions') regionMs += performance.now() - job.since
+        finish()
+        merge(reply.result)
+        const found = reply.result.best
+        const improved = !!found && improve(found)
+        if (improved) records.record(undefined, scoreOf(found))
+        // the slice may have kept regions that a newer record beats
+        else closeBeaten()
+        return improved
+      }
+      default:
+        return false
+    }
+  }
+
+  const onAbort = () => push({ from: 'abort' })
+  signal?.addEventListener('abort', onAbort)
+  let reported = Number.NEGATIVE_INFINITY
+  try {
+    reportStarts()
+    launch()
+    let stopping = false
     for (;;) {
       const message = await next()
-      if (!('reply' in message)) {
-        if (message.from === 'abort') regions.postMessage({ command: 'cancel' })
-        continue
+      if (message.from === 'abort') stopping = true
+      else if ('reply' in message) {
+        const improved = receive(message.from, message.reply)
+        if (message.reply.reply !== 'regionsDone') reportStarts()
+        if (state && improved && !stopping) {
+          yield { kind: 'incumbent', state: snapshot() }
+          reported = performance.now()
+        }
       }
-      if (message.reply.reply !== 'event') continue
-      const { event } = message.reply
-      // a slow consumer needs only the newest progress
+      if (stopping) {
+        // a team found before the problem had a state is worth the short wait
+        if (!state && best) continue
+        if (state && (best || state.counts.regions))
+          yield { kind: 'finished', state: snapshot(), reason: 'cancelled' }
+        return
+      }
+      if (state && !state.frontier.length && !regionJobs().length) {
+        yield { kind: 'finished', state: snapshot(), reason: 'exhausted' }
+        return
+      }
+      for (const id of [...idle]) if (assign(id)) idle.delete(id)
       if (
-        event.kind === 'progress' &&
-        inbox.some((later) => 'reply' in later && later.reply.reply === 'event')
-      )
-        continue
-      yield event
-      if (event.kind === 'finished') return
+        state?.counts.regions &&
+        performance.now() - reported > PROGRESS_EVERY_MS
+      ) {
+        yield { kind: 'progress', state: snapshot() }
+        reported = performance.now()
+      }
     }
   } finally {
-    clearTimeout(timer)
     signal?.removeEventListener('abort', onAbort)
-    for (const worker of workers.values()) worker.terminate()
+    for (const worker of workers) worker.terminate()
   }
+}
+
+const scoreOf = ({ evaluation }: NonNullable<RegionSearchState['best']>) => ({
+  deficit: 0,
+  objective: evaluation.objective,
+})
+
+const sizeOf = (region: SearchRegion) =>
+  region.reduce((size, [from, to]) => size * BigInt(to - from), BigInt(1))
+
+function addCounts(
+  a: RegionSearchCounts,
+  b: RegionSearchCounts
+): RegionSearchCounts {
+  const sum = { ...a }
+  for (const key of Object.keys(b) as (keyof RegionSearchCounts)[])
+    sum[key] =
+      key === 'maxFixed'
+        ? Math.max(a.maxFixed, b.maxFixed)
+        : (a[key] ?? 0) + (b[key] ?? 0)
+  return sum
 }

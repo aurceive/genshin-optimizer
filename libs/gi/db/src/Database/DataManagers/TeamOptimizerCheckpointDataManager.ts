@@ -19,6 +19,8 @@ const regionStateSchema = z
   .object({
     domains: nonempty,
     frontier: z.array(z.array(z.tuple([count, count]))),
+    /** Upper bound of the objective in each frontier region. */
+    bounds: z.array(z.number().finite()).optional(),
     counts: z
       .object({
         regions: count,
@@ -110,6 +112,8 @@ const regionCheckpointSchema = z
     )
       return false
     if (status === 'exhausted' && state.frontier.length) return false
+    if (state.bounds && state.bounds.length !== state.frontier.length)
+      return false
     if (!state.best) return true
     const assignments = Object.values(state.best.assignment)
     const ids = assignments.flat()
@@ -147,6 +151,12 @@ export class TeamOptimizerCheckpointDataManager extends DataManager<
   StoredTeamOptimizerCheckpoint,
   ArtCharDatabase
 > {
+  /**
+   * The last entry this manager wrote. A running search replaces its own entry
+   * again and again, and parsing it anew each time would freeze the page.
+   */
+  private written?: { raw: string; value: StoredTeamOptimizerCheckpoint }
+
   constructor(database: ArtCharDatabase) {
     super(database, 'teamOptimizerCheckpoints')
     for (const key of database.storage.keys)
@@ -241,6 +251,11 @@ export class TeamOptimizerCheckpointDataManager extends DataManager<
         `Cannot overwrite invalid team optimizer checkpoint ${key}`
       )
     super.saveStorageEntry(key, cached)
+    const saved = this.database.storage.getString(key)
+    this.written =
+      saved === undefined
+        ? undefined
+        : { raw: saved, value: this.deCache(cached) }
   }
 
   override set(
@@ -267,6 +282,7 @@ export class TeamOptimizerCheckpointDataManager extends DataManager<
   private inspectRaw(
     raw: string
   ): { value: StoredTeamOptimizerCheckpoint } | { error: string } {
+    if (this.written?.raw === raw) return { value: this.written.value }
     let value: unknown
     try {
       value = JSON.parse(raw)

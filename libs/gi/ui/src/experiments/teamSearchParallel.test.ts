@@ -1,6 +1,11 @@
 import type { ArtCharDatabase } from '@genshin-optimizer/gi/db'
 import type { LocalScore } from './teamLocalSearch'
-import type { RegionSearchEvent, RegionSearchState } from './teamRegionSearch'
+import {
+  type RegionSearchEvent,
+  type RegionSearchOptions,
+  type RegionSearchState,
+  searchTeamRegions,
+} from './teamRegionSearch'
 import {
   runTeamSearchInWorkers,
   type TeamSearchPort,
@@ -18,49 +23,99 @@ const database = {
 const objective = { teamCharId: 't', customTarget: 'x' }
 
 /**
- * Three items worth 1..3 for one member. Start `seed` ends with the item
- * `ends[seed]`, or finds nothing when it is undefined.
+ * One member with `slots` slots of `items` items each, worth 1, 2, … times a
+ * weight of the slot; the last item everywhere is the best team. Start `seed`
+ * ends with the item number `ends[seed]` in every slot, or finds nothing when
+ * it is undefined.
  */
-function problem(ends: (string | undefined)[], verified?: string[]) {
-  const worth = (id: string) => Number(id.slice(1))
+function problem(
+  ends: (number | undefined)[],
+  { slots = 1, items = 3, startMs = 1, loose = 0 } = {}
+) {
+  const worth = (id: string) => {
+    const [slot, item] = id.slice(1).split('_').map(Number)
+    return item * (slot + 1)
+  }
+  const variables = Array.from({ length: slots }, (_, slot) => ({
+    member: 't',
+    slot,
+    candidates: Array.from({ length: items }, (_, j) => `a${slot}_${j + 1}`),
+  }))
+  const evaluate = ({ t }: Record<string, string[]>) => ({
+    objective: t.reduce((sum, id) => sum + worth(id), 0),
+    constraints: [],
+    feasible: true,
+  })
+  const highest = (domains: readonly (readonly string[])[]) =>
+    domains.map((domain) => Math.max(...domain.map(worth)))
+  const options: Omit<RegionSearchOptions, 'maxRegions'> = {
+    variables,
+    context: 'test',
+    setsPossible: () => true,
+    trackCartesian: true,
+    verify: evaluate,
+    candidateBounds: (domains) => {
+      const tops = highest(domains)
+      const total = tops.reduce((a, b) => a + b, 0)
+      return domains.map(
+        (domain, i) =>
+          new Map(domain.map((id) => [id, total - tops[i] + worth(id) + loose]))
+      )
+    },
+  }
   let seed = -1
-  return () =>
-    ({
+  const prepare = () => {
+    const teamOf = (item: number) =>
+      variables.map(({ candidates }) => candidates[item - 1])
+    return {
+      evaluator: { evaluate },
       local: {
         memberCount: 1,
         toAssignment: (assign: string[][]) => ({ t: assign[0] }),
         search: {
-          // seeds arrive one by one per worker; the empty start is seed 0
           randomStart: () => [undefined],
           run: async (
             _start: unknown,
             opts: { onRecord: (a: string[][], v: LocalScore) => void }
           ) => {
             const end = ends[++seed % ends.length]
-            await new Promise((resolve) => setTimeout(resolve, 1))
+            await new Promise((resolve) => setTimeout(resolve, startMs))
             if (!end) return undefined
-            const value = { deficit: 0, objective: worth(end) }
-            opts.onRecord([[end]], value)
-            return { assign: [[end]], value }
+            const team = teamOf(end)
+            const value = {
+              deficit: 0,
+              objective: evaluate({ t: team }).objective,
+            }
+            opts.onRecord([team], value)
+            return { assign: [team], value }
           },
         },
       },
-      complete: async () => ({
-        options: {
-          variables: [{ member: 't', slot: 0, candidates: ['a1', 'a2', 'a3'] }],
-          setsPossible: () => true,
-          verify: ({ t }: Record<string, string[]>) => {
-            verified?.push(t[0])
-            return { objective: worth(t[0]), constraints: [], feasible: true }
-          },
-        },
-      }),
+      initialState: async (resume?: RegionSearchState) => {
+        const stopped = new AbortController()
+        stopped.abort()
+        for await (const event of searchTeamRegions({
+          ...options,
+          resume,
+          signal: stopped.signal,
+        }))
+          if (event.kind === 'finished') return event.state
+        throw new Error('No state')
+      },
+      complete: async () => ({ options }),
       // biome-ignore lint/suspicious/noExplicitAny: only what the host reads
-    }) as any
+    } as any
+  }
+  return {
+    prepare,
+    best: evaluate({ t: teamOf(variables, items) }).objective,
+  }
 }
+const teamOf = (variables: { candidates: string[] }[], item: number) =>
+  variables.map(({ candidates }) => candidates[item - 1])
 
 /** Workers in this thread; messages are copied as between real threads. */
-function threads(prepare: ReturnType<typeof problem>) {
+function threads(prepare: ReturnType<typeof problem>['prepare']) {
   const log: { worker: number; data: TeamSearchCommand }[] = []
   const alive = new Set<number>()
   let created = 0
@@ -86,7 +141,13 @@ function threads(prepare: ReturnType<typeof problem>) {
     }, prepare)
     return port
   }
-  return { createWorker, log, alive, count: () => created }
+  const commands = <C extends TeamSearchCommand['command']>(command: C) =>
+    log.flatMap(({ data }) =>
+      data.command === command
+        ? [data as Extract<TeamSearchCommand, { command: C }>]
+        : []
+    )
+  return { createWorker, alive, count: () => created, log, commands }
 }
 
 async function collect(
@@ -100,102 +161,175 @@ async function collect(
     'team',
     objective,
     [],
-    {
-      threads: 4,
-      maxRegions: 100,
-      progressEvery: 1,
-      createWorker: pool.createWorker,
-      ...options,
-    }
+    { threads: 4, createWorker: pool.createWorker, ...options }
   )) {
+    const { frontier, bounds, accounting } = event.state
+    // every saved state covers exactly what was not yet decided
+    expect(bounds).toHaveLength(frontier.length)
+    expect(
+      frontier.reduce(
+        (sum, region) =>
+          sum + region.reduce((size, [from, to]) => size * (to - from), 1),
+        0
+      )
+    ).toBe(Number(accounting!.remaining))
+    expect(
+      Number(accounting!.checked) +
+        Number(accounting!.excluded) +
+        Number(accounting!.remaining)
+    ).toBe(Number(accounting!.total))
     events.push(event)
     onEvent?.(event)
   }
+  expect(pool.alive.size).toBe(0)
   return events
 }
 
 describe('team search in workers', () => {
-  it('starts the regions from the best team of parallel starts', async () => {
-    const verified: string[] = []
-    const pool = threads(problem(['a2', 'a3'], verified))
+  it('proves the best team of parallel starts', async () => {
+    const pool = threads(problem([2, 3]).prepare)
     const starts: TeamSearchStarts[] = []
     const events = await collect(pool, { onStarts: (s) => starts.push(s) })
-    expect(pool.count()).toBe(4)
-    expect(pool.alive.size).toBe(0)
     expect(events[0].kind).toBe('incumbent')
-    expect(events[0].state.best?.assignment).toEqual({ t: ['a3'] })
     expect(events.at(-1)).toMatchObject({
       kind: 'finished',
       reason: 'exhausted',
+      state: { best: { assignment: { t: ['a0_3'] } }, frontier: [] },
     })
-    expect(verified[0]).toBe('a3')
     expect(starts[0]).toEqual({ prepared: false, finished: 0, agreement: 0 })
-    expect(starts.at(-1)).toMatchObject({
-      agreement: 3,
-      best: { objective: 3, feasible: true },
-    })
     // every start is a different seed
-    const seeds = pool.log.flatMap(({ data }) =>
-      data.command === 'start' ? [data.seed] : []
-    )
+    const seeds = pool.commands('start').map(({ seed }) => seed)
     expect(new Set(seeds).size).toBe(seeds.length)
   })
 
-  it('uses at least one thread for the starts', async () => {
-    const pool = threads(problem(['a1']))
-    await collect(pool, { threads: 1 })
-    expect(pool.count()).toBe(2)
+  it.each([1, 2, 7])('covers the whole space with %i threads', async (n) => {
+    // bounds above every team: each of the 4096 must be decided on its own
+    const { prepare, best } = problem([2], { slots: 4, items: 8, loose: 100 })
+    const pool = threads(prepare)
+    const events = await collect(pool, { threads: n })
+    const { state, reason } = events.at(-1)!
+    expect(reason).toBe('exhausted')
+    expect(state.best?.evaluation.objective).toBe(best)
+    expect(state.accounting).toEqual({
+      total: '4096',
+      checked: '4096',
+      excluded: '0',
+      remaining: '0',
+    })
+    expect(state.counts.verified).toBe(4096)
+    expect(pool.count()).toBe(n)
+    if (n > 1)
+      expect(
+        new Set(
+          pool.log.flatMap(({ worker, data }) =>
+            data.command === 'regions' ? [worker] : []
+          )
+        ).size
+      ).toBeGreaterThan(1)
+  })
+
+  it('closes regions instead of opening more at the frontier limit', async () => {
+    const { prepare } = problem([2], { slots: 4, items: 8, loose: 100 })
+    const pool = threads(prepare)
+    const events = await collect(pool, { frontierLimit: 10 })
+    expect(events.at(-1)?.reason).toBe('exhausted')
+    expect(pool.commands('regions').some(({ closing }) => closing)).toBe(true)
+  })
+
+  it('computes the shared ranges once', async () => {
+    const pool = threads(
+      problem([2], { slots: 4, items: 8, loose: 100 }).prepare
+    )
+    await collect(pool)
+    expect(pool.commands('envelope')).toHaveLength(1)
+  })
+
+  it('agrees on a record before searching regions with one thread', async () => {
+    const pool = threads(problem([2, 3]).prepare)
+    const events = await collect(pool, { threads: 1 })
+    expect(events.at(-1)?.reason).toBe('exhausted')
+    const order = pool.log.map(({ data }) => data.command)
+    expect(order.indexOf('envelope')).toBeGreaterThan(
+      order.lastIndexOf('start')
+    )
+  })
+
+  it('leaves the processor to the starts until they agree', async () => {
+    const pool = threads(problem([2], { startMs: 30 }).prepare)
+    const before: number[] = []
+    await collect(pool, {
+      threads: 7,
+      onStarts: ({ agreement }) => {
+        if (agreement < 3) before.push(pool.commands('regions').length)
+      },
+    })
+    expect(before.length).toBeGreaterThan(3)
+    expect(Math.max(...before)).toBe(0)
+    expect(pool.commands('regions').length).toBeGreaterThan(0)
   })
 
   it('goes on without a record when no start finds a team', async () => {
-    const pool = threads(problem([undefined]))
+    const pool = threads(problem([undefined]).prepare)
     const events = await collect(pool)
     expect(events.at(-1)?.reason).toBe('exhausted')
-    expect(events.at(-1)?.state.best?.assignment).toEqual({ t: ['a3'] })
+    expect(events.at(-1)?.state.best?.assignment).toEqual({ t: ['a0_3'] })
   })
 
-  it('skips the starts when resuming with a record', async () => {
-    const first = await collect(threads(problem(['a1'])), { maxRegions: 1 })
-    const resume = first.at(-1)!.state as RegionSearchState
-    expect(first.at(-1)!.reason).toBe('budget')
-    const pool = threads(problem(['a1']))
-    const events = await collect(pool, { resume })
-    expect(pool.count()).toBe(1)
-    expect(events.at(-1)?.reason).toBe('exhausted')
+  it('resumes a stopped search without starting over', async () => {
+    const { prepare, best } = problem([2], { slots: 4, items: 8, loose: 100 })
+    const controller = new AbortController()
+    const first = await collect(
+      threads(prepare),
+      { signal: controller.signal },
+      ({ state }) => state.counts.regions && controller.abort()
+    )
+    const stopped = first.at(-1)!
+    expect(stopped.reason).toBe('cancelled')
+    expect(stopped.state.frontier.length).toBeGreaterThan(0)
+    const pool = threads(prepare)
+    const events = await collect(pool, { resume: stopped.state })
+    const { reason, state } = events.at(-1)!
+    expect(reason).toBe('exhausted')
+    expect(state.counts.verified).toBe(4096)
+    expect(state.best?.evaluation.objective).toBe(best)
+    expect(
+      pool.log.find(({ data }) => data.command !== 'prepare')?.data
+    ).toEqual({ command: 'envelope' })
+  })
+
+  it('refuses a saved search of another problem', async () => {
+    const controller = new AbortController()
+    const first = await collect(
+      threads(problem([2]).prepare),
+      { signal: controller.signal },
+      () => controller.abort()
+    )
+    const pool = threads(problem([2], { items: 4 }).prepare)
+    await expect(
+      collect(pool, { resume: first.at(-1)!.state })
+    ).rejects.toThrow('Search domains changed')
+    expect(pool.alive.size).toBe(0)
   })
 
   it('keeps the record when stopped during the starts', async () => {
     const controller = new AbortController()
-    const pool = threads(problem(['a2']))
+    const pool = threads(problem([2], { startMs: 20 }).prepare)
     const events = await collect(pool, {
       signal: controller.signal,
       onStarts: ({ best }) => best && controller.abort(),
     })
     expect(events.at(-1)?.reason).toBe('cancelled')
-    expect(events.at(-1)?.state.best?.assignment).toEqual({ t: ['a2'] })
+    expect(events.at(-1)?.state.best?.assignment).toEqual({ t: ['a0_2'] })
     expect(events.at(-1)?.state.frontier.length).toBeGreaterThan(0)
-    expect(pool.alive.size).toBe(0)
   })
 
   it('yields nothing when stopped before the first record', async () => {
     const controller = new AbortController()
-    const pool = threads(problem(['a2']))
-    const events = await collect(pool, {
+    const events = await collect(threads(problem([2]).prepare), {
       signal: controller.signal,
       onStarts: () => controller.abort(),
     })
     expect(events).toEqual([])
-    expect(pool.alive.size).toBe(0)
-  })
-
-  it('stops the region search on cancellation', async () => {
-    const controller = new AbortController()
-    const pool = threads(problem(['a1']))
-    const events = await collect(pool, { signal: controller.signal }, () =>
-      controller.abort()
-    )
-    expect(events.at(-1)?.kind).toBe('finished')
-    expect(pool.alive.size).toBe(0)
   })
 
   it('reports a failed thread and stops the others', async () => {

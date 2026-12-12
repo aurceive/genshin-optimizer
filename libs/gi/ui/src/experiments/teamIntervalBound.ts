@@ -381,6 +381,11 @@ export function createRegionBound(options: {
   inputCount: number
   /** Dense input contribution of each candidate of each variable. */
   contribution: (variable: number, id: string) => Float64Array
+  /**
+   * The inputs that candidates of a variable contribute to; every other entry
+   * of their contributions is zero. Defaults to all inputs.
+   */
+  contributes?: (variable: number) => readonly number[]
   minima: readonly number[]
   /**
    * Optional enclosure of every input over valid teams (e.g. member
@@ -398,6 +403,19 @@ export function createRegionBound(options: {
 }) {
   const { intervals, inputCount, contribution, minima } = options
   const linearized = options.affine ? (options.linearized ?? []) : []
+  const allInputs = Array.from({ length: inputCount }, (_, k) => k)
+  const contributes = options.contributes ?? (() => allInputs)
+  const isLinearized = new Set(linearized)
+  const linearizedOf = new Map<number, readonly number[]>()
+  /** The linearized inputs that variable i contributes to. */
+  function linearOf(i: number): readonly number[] {
+    let inputs = linearizedOf.get(i)
+    if (!inputs) {
+      inputs = contributes(i).filter((k) => isLinearized.has(k))
+      linearizedOf.set(i, inputs)
+    }
+    return inputs
+  }
   const targetCount = 1 + minima.length
   const widen = (x: number) => BOUND_TOLERANCE * Math.max(1, Math.abs(x))
   const envelopeLo = options.envelope?.lo.map((x) => x - widen(x))
@@ -459,19 +477,20 @@ export function createRegionBound(options: {
       constants[r] = valid ? forms[base] : Number.POSITIVE_INFINITY
       weights.push(valid ? w : new Float64Array(inputCount))
     }
-    const scores = domains.map((domain, i) =>
-      domain.map((id) => {
+    const scores = domains.map((domain, i) => {
+      const inputs = linearOf(i)
+      return domain.map((id) => {
         const values = contribution(i, id)
         const score = new Float64Array(targetCount)
         for (let r = 0; r < targetCount; r++) {
           const w = weights[r]
           let total = 0
-          for (const k of linearized) total += w[k] * values[k]
+          for (const k of inputs) total += w[k] * values[k]
           score[r] = total
         }
         return score
       })
-    )
+    })
     const best = scores.map((list) => {
       const top = new Float64Array(targetCount).fill(Number.NEGATIVE_INFINITY)
       for (const score of list)
@@ -497,16 +516,21 @@ export function createRegionBound(options: {
     const totalLo = new Float64Array(inputCount)
     const totalHi = new Float64Array(inputCount)
     domains.forEach((domain, i) => {
-      const low = new Float64Array(inputCount).fill(Number.POSITIVE_INFINITY)
-      const high = new Float64Array(inputCount).fill(Number.NEGATIVE_INFINITY)
+      const inputs = contributes(i)
+      const low = new Float64Array(inputCount)
+      const high = new Float64Array(inputCount)
+      for (const k of inputs) {
+        low[k] = Number.POSITIVE_INFINITY
+        high[k] = Number.NEGATIVE_INFINITY
+      }
       for (const id of domain) {
         const values = contribution(i, id)
-        for (let k = 0; k < inputCount; k++) {
+        for (const k of inputs) {
           if (values[k] < low[k]) low[k] = values[k]
           if (values[k] > high[k]) high[k] = values[k]
         }
       }
-      for (let k = 0; k < inputCount; k++) {
+      for (const k of inputs) {
         totalLo[k] += low[k]
         totalHi[k] += high[k]
       }
@@ -536,15 +560,27 @@ export function createRegionBound(options: {
     id: string,
     linear?: Float64Array
   ): Float64Array | undefined {
+    // a candidate's box lies inside the region's
+    if (!b.reachable) return undefined
     const values = contribution(i, id)
-    const lo = new Float64Array(inputCount)
-    const hi = new Float64Array(inputCount)
-    for (let k = 0; k < inputCount; k++) {
-      lo[k] = b.unclampedLo[k] - b.lows[i][k] + values[k]
-      hi[k] = b.unclampedHi[k] - b.highs[i][k] + values[k]
+    // only the inputs of this variable differ from the region's box
+    candidateLo.set(b.totalLo)
+    candidateHi.set(b.totalHi)
+    for (const k of contributes(i)) {
+      let lo = b.unclampedLo[k] - b.lows[i][k] + values[k]
+      let hi = b.unclampedHi[k] - b.highs[i][k] + values[k]
+      if (envelopeLo && envelopeHi) {
+        if (envelopeLo[k] > lo) lo = envelopeLo[k]
+        if (envelopeHi[k] < hi) hi = envelopeHi[k]
+        if (lo > hi) return undefined
+      }
+      candidateLo[k] = lo
+      candidateHi[k] = hi
     }
-    return clamp(lo, hi) ? uppers(intervals(lo, hi), linear) : undefined
+    return uppers(intervals(candidateLo, candidateHi), linear)
   }
+  const candidateLo = new Float64Array(inputCount)
+  const candidateHi = new Float64Array(inputCount)
   // Candidate bounds of the last propagation that removed nothing: they were
   // computed on exactly the domains the search then branches on.
   let cache:
@@ -554,11 +590,28 @@ export function createRegionBound(options: {
     a: readonly (readonly string[])[],
     b: readonly (readonly string[])[]
   ) =>
-    a.length === b.length &&
-    a.every(
-      (domain, i) =>
-        domain.length === b[i].length && domain.every((id, j) => id === b[i][j])
+    a === b ||
+    (a.length === b.length &&
+      a.every(
+        (domain, i) =>
+          domain === b[i] ||
+          (domain.length === b[i].length &&
+            domain.every((id, j) => id === b[i][j]))
+      ))
+  /** Objective upper bounds of every candidate of variable `i`. */
+  function objectiveBounds(
+    b: ReturnType<typeof box>,
+    domains: readonly (readonly string[])[],
+    i: number,
+    model: ReturnType<typeof linearModel>
+  ) {
+    return new Map(
+      domains[i].map((id, j) => {
+        const upper = candidateBound(b, i, id, model?.fixed(i, j))
+        return [id, upper ? upper[0] : Number.NEGATIVE_INFINITY] as const
+      })
     )
+  }
   return {
     /** Supported subdomains, or undefined when no completion can improve. */
     propagate(
@@ -576,15 +629,16 @@ export function createRegionBound(options: {
         return undefined
       const bounds = domains.map(() => new Map<string, number>())
       let removed = false
-      const result = domains.map((domain, i) =>
-        domain.filter((id, j) => {
+      const result = domains.map((domain, i) => {
+        const kept = domain.filter((id, j) => {
           const upper = candidateBound(b, i, id, model?.fixed(i, j))
           bounds[i].set(id, upper ? upper[0] : Number.NEGATIVE_INFINITY)
-          if (domain.length === 1 || !prunes(upper, incumbent)) return true
-          removed = true
-          return false
+          return domain.length === 1 || !prunes(upper, incumbent)
         })
-      )
+        if (kept.length === domain.length) return domain
+        removed = true
+        return kept
+      })
       if (result.some((domain) => !domain.length)) return undefined
       if (!removed) cache = { domains, bounds }
       return result
@@ -596,13 +650,21 @@ export function createRegionBound(options: {
     ): Map<string, number> {
       if (cache && sameDomains(cache.domains, domains)) return cache.bounds[i]
       const b = box(domains)
-      const model = linearModel(b, domains)
-      return new Map(
-        domains[i].map((id, j) => {
-          const upper = candidateBound(b, i, id, model?.fixed(i, j))
-          return [id, upper ? upper[0] : Number.NEGATIVE_INFINITY] as const
-        })
-      )
+      return objectiveBounds(b, domains, i, linearModel(b, domains))
+    },
+    /** Objective upper bounds of the candidates of every variable. */
+    candidateBounds(
+      domains: readonly (readonly string[])[]
+    ): readonly ReadonlyMap<string, number>[] {
+      if (!cache || !sameDomains(cache.domains, domains)) {
+        const b = box(domains)
+        const model = linearModel(b, domains)
+        cache = {
+          domains,
+          bounds: domains.map((_, i) => objectiveBounds(b, domains, i, model)),
+        }
+      }
+      return cache.bounds
     },
   }
 }

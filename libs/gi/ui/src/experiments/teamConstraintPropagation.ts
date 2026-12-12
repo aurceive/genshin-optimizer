@@ -31,13 +31,14 @@ export function candidateComponents(
 /**
  * Remove every choice that cannot occur in any all-different assignment.
  * The matching's alternating graph identifies supported choices without
- * constructing a separate matching for every candidate.
+ * constructing a separate matching for every candidate. A domain that loses
+ * nothing is returned as is.
  */
 export function matchingSupportedDomains(
   domains: readonly (readonly string[])[]
-): string[][] | undefined {
+): (readonly string[])[] | undefined {
   const components = candidateComponents(domains)
-  const result: string[][] = Array(domains.length)
+  const result: (readonly string[])[] = Array(domains.length)
   for (const component of components) {
     const supported = matchingComponent(component.map((i) => domains[i]))
     if (!supported) return undefined
@@ -50,7 +51,7 @@ export function matchingSupportedDomains(
 
 function matchingComponent(
   domains: readonly (readonly string[])[]
-): string[][] | undefined {
+): (readonly string[])[] | undefined {
   const owner = new Map<string, number>()
   function augment(variable: number, seen: Set<string>): boolean {
     for (const id of domains[variable]) {
@@ -86,8 +87,8 @@ function matchingComponent(
   const reachesFree = reachable.map((row) =>
     row.some((connected, i) => connected && hasFree[i])
   )
-  return domains.map((domain, variable) =>
-    domain.filter((id) => {
+  return domains.map((domain, variable) => {
+    const supported = domain.filter((id) => {
       const assigned = owner.get(id)
       return (
         assigned === undefined ||
@@ -96,5 +97,6 @@ function matchingComponent(
         reachesFree[assigned]
       )
     })
-  )
+    return supported.length === domain.length ? domain : supported
+  })
 }

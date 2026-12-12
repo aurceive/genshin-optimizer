@@ -50,6 +50,7 @@ export type PreparedTeamSearch = {
   options: Omit<
     RegionSearchOptions,
     | 'maxRegions'
+    | 'maxMs'
     | 'progressEvery'
     | 'signal'
     | 'resume'
@@ -100,6 +101,9 @@ export function countsOnlyAtThresholds(compiled: {
 
 /** Time the local search may take before the covering search starts. */
 export const LOCAL_SEARCH_MS = 120_000
+
+/** Range of every compiled input over the teams that can matter. */
+export type TeamEnvelope = { lo: Float64Array; hi: Float64Array }
 
 export async function* runConstructiveTeamSearch(
   database: ArtCharDatabase,
@@ -267,6 +271,27 @@ export async function localSeeds(
   return best?.value.deficit === 0 ? [best.team] : []
 }
 
+/** The search's state before its first region, after checking `resume`. */
+async function initialRegionState(
+  options: Pick<
+    RegionSearchOptions,
+    'variables' | 'context' | 'initialFrontier' | 'trackCartesian' | 'verify'
+  >,
+  resume?: RegionSearchState
+): Promise<RegionSearchState> {
+  const stopped = new AbortController()
+  stopped.abort()
+  for await (const event of searchTeamRegions({
+    ...options,
+    setsPossible: () => true,
+    candidateBounds: () => [], // no region is opened; saved bounds stay
+    resume,
+    signal: stopped.signal,
+  }))
+    if (event.kind === 'finished') return event.state
+  throw new Error('Search did not report its initial state')
+}
+
 /**
  * Build the covering search of a team from a snapshot of the database: domains,
  * dominance, member envelopes, numeric bound, set propagation and ordering.
@@ -286,7 +311,14 @@ export function prepareTeamStarts(
   objective: TeamTargetSpec,
   constraints: { target: TeamTargetSpec; minimum: number }[]
 ): Pick<PreparedTeamSearch, 'evaluator' | 'local'> & {
-  complete: () => Promise<PreparedTeamSearch>
+  /**
+   * The search before its first region. A saved state is checked: it must
+   * belong to this problem, cover it without overlaps and have a valid record.
+   */
+  initialState: (resume?: RegionSearchState) => Promise<RegionSearchState>
+  /** The slow part of `complete`; equal in every thread, so one can share it. */
+  envelope?: () => TeamEnvelope
+  complete: (envelope?: TeamEnvelope) => Promise<PreparedTeamSearch>
 } {
   const algorithm = 'constructive-regions-v5'
   const good = database.exportGOOD()
@@ -336,7 +368,11 @@ export function prepareTeamStarts(
         trackCartesian: true,
       },
     }
-    return { evaluator, complete: async () => empty }
+    return {
+      evaluator,
+      initialState: (resume) => initialRegionState(empty.options, resume),
+      complete: async () => empty,
+    }
   }
   const constrainedMembers = new Set(
     constraints.flatMap(({ target }) =>
@@ -692,14 +728,28 @@ export function prepareTeamStarts(
       return result
     },
   }
-  return { evaluator, local, complete }
+  const identity = {
+    variables,
+    initialFrontier,
+    trackCartesian: true,
+    verify: (assignment: SearchAssignment) => evaluator.evaluate(assignment),
+  }
+  let context: Promise<string> | undefined
+  return {
+    evaluator,
+    local,
+    initialState: async (resume) =>
+      initialRegionState(
+        { ...identity, context: await (context ??= identify()) },
+        resume
+      ),
+    envelope,
+    complete,
+  }
 
-  async function complete(): Promise<PreparedTeamSearch> {
-    // Member envelopes: exact extremes of each member's relevant inputs over its
-    // builds that obey its set rules and can still meet every constraint.
-    const statInputs = compiled.keys.flatMap((key, k) =>
-      JSON.parse(key)[1] === 'art' ? [k] : []
-    )
+  // Member envelopes: exact extremes of each member's relevant inputs over its
+  // builds that obey its set rules and can still meet every constraint.
+  function envelope(): TeamEnvelope {
     const constraintFloors = constraints.map(
       ({ minimum }) =>
         minimum - BOUND_TOLERANCE * Math.max(1, Math.abs(minimum))
@@ -754,6 +804,44 @@ export function prepareTeamStarts(
         if (sign === 1) envelopeHi[input] = Math.min(envelopeHi[input], value)
         else envelopeLo[input] = Math.max(envelopeLo[input], value)
     })
+    return { lo: envelopeLo, hi: envelopeHi }
+  }
+
+  /** Hash of everything the targets and the domains depend on. */
+  async function identify(): Promise<string> {
+    if (!globalThis.crypto?.subtle)
+      throw new Error('Web Crypto is required to identify the search input')
+    const hash = await globalThis.crypto.subtle.digest(
+      'SHA-256',
+      new TextEncoder().encode(
+        JSON.stringify({
+          algorithm,
+          compiled: { keys: compiled.keys, source: compiled.source },
+          constraints,
+          exclusions: evaluator.setExclusions,
+          contributions,
+          weaponIds: snapshot.teams
+            .get(teamId)!
+            .loadoutData.map((loadout) =>
+              loadout ? snapshot.teams.getLoadoutWeaponId(loadout) : undefined
+            ),
+        })
+      )
+    )
+    return Array.from(new Uint8Array(hash))
+      .map((byte) => byte.toString(16).padStart(2, '0'))
+      .join('')
+  }
+
+  async function complete(
+    ranges: TeamEnvelope = envelope()
+  ): Promise<PreparedTeamSearch> {
+    const statInputs = compiled.keys.flatMap((key, k) =>
+      JSON.parse(key)[1] === 'art' ? [k] : []
+    )
+    const contributed = contributions.map((values) => [
+      ...new Set(values.flatMap((value) => value.map(([index]) => index))),
+    ])
     const bound = createRegionBound({
       intervals,
       inputCount: compiled.keys.length,
@@ -762,8 +850,9 @@ export function prepareTeamStarts(
         if (!vector) throw new Error('Missing candidate contribution')
         return vector
       },
+      contributes: (i) => contributed[i],
       minima: constraints.map(({ minimum }) => minimum),
-      envelope: { lo: envelopeLo, hi: envelopeHi },
+      envelope: ranges,
       // stats are linearized; set counts stay intervals (their bonuses jump)
       affine: compileAffineTargets(
         compiled.nodes,
@@ -816,13 +905,24 @@ export function prepareTeamStarts(
         throw new Error('Cannot select from an empty domain')
       return best
     }
+    // Domains that propagation leaves alone keep their array.
+    const domainSets = new WeakMap<
+      readonly string[],
+      ReadonlySet<ArtifactSetKey>
+    >()
+    function setsOf(domain: readonly string[]): ReadonlySet<ArtifactSetKey> {
+      let sets = domainSets.get(domain)
+      if (!sets) {
+        sets = new Set(domain.map(setFor))
+        domainSets.set(domain, sets)
+      }
+      return sets
+    }
     function setsPossible(domains: readonly (readonly string[])[]): boolean {
       return evaluator.members.every(({ teamCharId }, memberIndex) => {
-        const sets = allArtifactSlotKeys.map((_, slot) => {
-          const domain =
-            domains[memberIndex * allArtifactSlotKeys.length + slot]
-          return new Set(domain.map(setFor))
-        })
+        const sets = allArtifactSlotKeys.map((_, slot) =>
+          setsOf(domains[memberIndex * allArtifactSlotKeys.length + slot])
+        )
         const exclusion = evaluator.setExclusions[teamCharId]
         return areArtifactSetDomainsPossible(sets, exclusion)
       })
@@ -833,56 +933,34 @@ export function prepareTeamStarts(
         const offset = memberIndex * allArtifactSlotKeys.length
         const supported = supportedMemberSets(
           memberIndex,
-          allArtifactSlotKeys.map(
-            (_, slot) => new Set(domains[offset + slot].map(setFor))
-          )
+          allArtifactSlotKeys.map((_, slot) => setsOf(domains[offset + slot]))
         )
         if (!supported) return undefined
-        for (let slot = 0; slot < allArtifactSlotKeys.length; slot++)
-          result[offset + slot] = domains[offset + slot].filter((id) =>
-            supported[slot].has(setFor(id))
-          )
+        for (let slot = 0; slot < allArtifactSlotKeys.length; slot++) {
+          const domain = domains[offset + slot]
+          if ([...setsOf(domain)].some((set) => !supported[slot].has(set)))
+            result[offset + slot] = domain.filter((id) =>
+              supported[slot].has(setFor(id))
+            )
+        }
       }
       return result
     }
-    if (!globalThis.crypto?.subtle)
-      throw new Error('Web Crypto is required to identify the search input')
-    const identity = JSON.stringify({
-      algorithm,
-      compiled: { keys: compiled.keys, source: compiled.source },
-      constraints,
-      exclusions: evaluator.setExclusions,
-      contributions,
-      weaponIds: snapshot.teams
-        .get(teamId)!
-        .loadoutData.map((loadout) =>
-          loadout ? snapshot.teams.getLoadoutWeaponId(loadout) : undefined
-        ),
-    })
-    const hash = await globalThis.crypto.subtle.digest(
-      'SHA-256',
-      new TextEncoder().encode(identity)
-    )
-    const context = Array.from(new Uint8Array(hash))
-      .map((byte) => byte.toString(16).padStart(2, '0'))
-      .join('')
     return {
       evaluator,
       bound,
       local,
       options: {
-        variables,
-        context,
+        ...identity,
+        context: await (context ??= identify()),
         setsPossible,
         propagateAllDifferent: true,
         propagateSets,
         propagateBound: bound.propagate,
+        candidateBounds: bound.candidateBounds,
         adaptiveVariableOrdering: true,
         selectVariable,
         selectCandidate,
-        trackCartesian: true,
-        initialFrontier,
-        verify: (assignment) => evaluator.evaluate(assignment),
       },
     }
   }

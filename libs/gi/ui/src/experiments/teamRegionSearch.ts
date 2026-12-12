@@ -1,4 +1,5 @@
 import { matchingSupportedDomains } from './teamConstraintPropagation'
+import { BOUND_TOLERANCE } from './teamIntervalBound'
 import type {
   RegionVariable,
   SearchRange,
@@ -26,6 +27,12 @@ export type RegionSearchCounts = {
 export type RegionSearchState = {
   domains: string
   frontier: SearchRegion[]
+  /**
+   * For each frontier region, a value no better team inside it can exceed
+   * (`UNKNOWN_BOUND` when none is known). Present when the search has
+   * `candidateBounds`.
+   */
+  bounds?: number[]
   counts: RegionSearchCounts
   accounting?: {
     total: string
@@ -88,6 +95,22 @@ export type RegionSearchOptions = {
     domains: readonly (readonly string[])[],
     incumbent: number | undefined
   ) => readonly (readonly string[])[] | undefined
+  /**
+   * Objective upper bound of each candidate of each variable, given domains
+   * that propagation left unchanged. With it, every open region carries an
+   * upper bound, regions that cannot beat the incumbent are closed without
+   * being opened, and the region with the highest bound is searched first, so
+   * the proven limit of any better team falls as fast as possible.
+   */
+  candidateBounds?: (
+    domains: readonly (readonly string[])[]
+  ) => readonly ReadonlyMap<string, number>[]
+  /**
+   * Searching the highest bound first opens about two regions for each one
+   * closed. From this many open regions on, the lowest bound goes first
+   * instead: those regions are the soonest closed.
+   */
+  frontierLimit?: number
   adaptiveVariableOrdering?: boolean
   trackCartesian?: boolean
   /** Caller proves that omitted initial points cannot form a valid team. */
@@ -114,13 +137,58 @@ export type RegionSearchOptions = {
    * the first region, so bounds prune with it from the start.
    */
   seeds?: readonly SearchAssignment[]
-  maxRegions: number
-  progressEvery: number
+  /** Stop after this many regions or milliseconds; by default never. */
+  maxRegions?: number
+  maxMs?: number
+  progressEvery?: number
   signal?: AbortSignal
   resume?: RegionSearchState
 }
 
 const PAUSE_EVERY_MS = 100
+
+/** Keeps a saved search well inside the browser's storage. */
+export const FRONTIER_LIMIT = 5000
+
+/** Bound of a region that nothing is known about; finite, so JSON keeps it. */
+export const UNKNOWN_BOUND = Number.MAX_VALUE
+
+/** A short decimal not below `value`, so saved bounds stay bounds. */
+function roundUp(value: number): number {
+  if (!(value < UNKNOWN_BOUND)) return UNKNOWN_BOUND // also NaN
+  if (value === Number.NEGATIVE_INFINITY) return -UNKNOWN_BOUND
+  const rounded = Number((value + Math.abs(value) * 1e-6).toPrecision(7))
+  return Number.isFinite(rounded) ? rounded : UNKNOWN_BOUND
+}
+
+/** The value a team must exceed to count as better than `incumbent`. */
+export const improvementThreshold = (incumbent: number | undefined) =>
+  incumbent === undefined
+    ? Number.NEGATIVE_INFINITY
+    : incumbent + BOUND_TOLERANCE * Math.abs(incumbent)
+
+/**
+ * The value that no team of the problem exceeds (up to the tolerance), or
+ * undefined while some open region has no bound yet.
+ */
+export function provenLimit(
+  state: Pick<RegionSearchState, 'best' | 'bounds' | 'frontier'>
+): number | undefined {
+  let limit = state.best?.evaluation.objective ?? Number.NEGATIVE_INFINITY
+  if (state.bounds?.length !== state.frontier.length && state.frontier.length)
+    return undefined
+  for (const bound of state.bounds ?? []) if (bound > limit) limit = bound
+  return Number.isFinite(limit) && limit < UNKNOWN_BOUND ? limit : undefined
+}
+
+/** Position of the highest or lowest bound; the newest region wins ties. */
+export function extremeBound(bounds: readonly number[], lowest: boolean) {
+  let found = bounds.length - 1
+  for (let i = found - 1; i >= 0; i--)
+    if (lowest ? bounds[i] < bounds[found] : bounds[i] > bounds[found])
+      found = i
+  return found
+}
 
 function copyState(state: RegionSearchState): RegionSearchState {
   return {
@@ -128,6 +196,7 @@ function copyState(state: RegionSearchState): RegionSearchState {
     frontier: state.frontier.map((region) =>
       region.map(([start, end]) => [start, end])
     ),
+    ...(state.bounds && { bounds: [...state.bounds] }),
     counts: { ...state.counts },
     ...(state.accounting && { accounting: { ...state.accounting } }),
     best: state.best && {
@@ -143,6 +212,23 @@ function copyState(state: RegionSearchState): RegionSearchState {
       },
     },
   }
+}
+
+/** `regionsOverlap` for regions that are already validated; a hot loop. */
+function overlap(a: SearchRegion, b: SearchRegion): boolean {
+  for (let i = 0; i < a.length; i++)
+    if (Math.max(a[i][0], b[i][0]) >= Math.min(a[i][1], b[i][1])) return false
+  return true
+}
+
+/** For each domain, how many of its items also occur in another domain. */
+function sharedCandidates(domains: readonly (readonly string[])[]): number[] {
+  const owners = new Map<string, number>()
+  for (const domain of domains)
+    for (const id of domain) owners.set(id, (owners.get(id) ?? 0) + 1)
+  return domains.map(
+    (domain) => domain.filter((id) => owners.get(id)! > 1).length
+  )
 }
 
 /** Whether all variables can be assigned distinct items (bipartite matching). */
@@ -173,7 +259,14 @@ function hasMatching(domains: readonly (readonly string[])[]): boolean {
 export async function* searchTeamRegions(
   options: RegionSearchOptions
 ): AsyncGenerator<RegionSearchEvent> {
-  const { variables, maxRegions, progressEvery } = options
+  const {
+    variables,
+    maxRegions = Number.MAX_SAFE_INTEGER,
+    maxMs = Number.POSITIVE_INFINITY,
+    progressEvery = Number.MAX_SAFE_INTEGER,
+    candidateBounds,
+    frontierLimit = FRONTIER_LIMIT,
+  } = options
   if (!Number.isSafeInteger(maxRegions) || maxRegions <= 0)
     throw new Error('maxRegions must be a positive safe integer')
   if (!Number.isSafeInteger(progressEvery) || progressEvery <= 0)
@@ -229,6 +322,15 @@ export async function* searchTeamRegions(
         }),
       }
   if (state.domains !== domains) throw new Error('Search domains changed')
+  if (!candidateBounds) delete state.bounds
+  else {
+    state.bounds ??= state.frontier.map(() => UNKNOWN_BOUND)
+    if (
+      state.bounds.length !== state.frontier.length ||
+      state.bounds.some((bound) => !Number.isFinite(bound))
+    )
+      throw new Error('Invalid frontier bounds')
+  }
   for (const region of state.frontier) space.validateRegion(region)
   if (options.trackCartesian) {
     const accounting = state.accounting
@@ -252,7 +354,7 @@ export async function* searchTeamRegions(
     if (options.resume)
       for (let i = 0; i < state.frontier.length; i++)
         for (let j = i + 1; j < state.frontier.length; j++)
-          if (space.regionsOverlap(state.frontier[i], state.frontier[j]))
+          if (overlap(state.frontier[i], state.frontier[j]))
             throw new Error('Overlapping Cartesian frontier')
   } else if (state.accounting)
     throw new Error('Unexpected Cartesian accounting')
@@ -261,6 +363,34 @@ export async function* searchTeamRegions(
     if (!accounting) return
     accounting[kind] = (BigInt(accounting[kind]) + size).toString()
     accounting.remaining = (BigInt(accounting.remaining) - size).toString()
+  }
+  /** Closes the open regions that cannot beat the current best. */
+  function closeBeaten() {
+    const { bounds } = state
+    if (!bounds || !state.best) return
+    const threshold = improvementThreshold(state.best.evaluation.objective)
+    const open = bounds.map((bound) => bound > threshold)
+    state.frontier = state.frontier.filter((region, i) => {
+      if (!open[i]) closeRegion('excluded', space.regionSize(region))
+      return open[i]
+    })
+    state.bounds = bounds.filter((_, i) => open[i])
+  }
+  function take(): { region: SearchRegion; bound: number } {
+    const { frontier, bounds } = state
+    if (!bounds)
+      return {
+        region:
+          state.counts.regions % 256 === 255
+            ? frontier.shift()!
+            : frontier.pop()!,
+        bound: UNKNOWN_BOUND,
+      }
+    const i = extremeBound(bounds, frontier.length >= frontierLimit)
+    return {
+      region: frontier.splice(i, 1)[0],
+      bound: bounds.splice(i, 1)[0],
+    }
   }
   function recordFrontierMaximum() {
     if (options.metrics)
@@ -312,17 +442,17 @@ export async function* searchTeamRegions(
     }
   }
 
+  closeBeaten()
   let processed = 0
-  let paused = performance.now()
+  const started = performance.now()
+  let paused = started
   while (
     state.frontier.length &&
     processed < maxRegions &&
+    (processed === 0 || performance.now() - started < maxMs) &&
     !options.signal?.aborted
   ) {
-    const region =
-      state.counts.regions % 256 === 255
-        ? state.frontier.shift()!
-        : state.frontier.pop()!
+    const { region, bound: regionBound } = take()
     processed++
     state.counts.regions++
     const fixed = new Set<string>()
@@ -391,6 +521,7 @@ export async function* searchTeamRegions(
             'Set propagation returned the wrong number of domains'
           )
         for (let i = 0; i < supported.length; i++) {
+          if (supported[i] === available[i]) continue
           const before = new Set(available[i])
           if (
             new Set(supported[i]).size !== supported[i].length ||
@@ -409,6 +540,7 @@ export async function* searchTeamRegions(
             0
           )
         available = supported.map((domain, i) => {
+          if (domain === available[i]) return domain
           const keep = new Set(domain)
           return available[i].filter((id) => keep.has(id))
         })
@@ -430,6 +562,7 @@ export async function* searchTeamRegions(
             'Bound propagation returned the wrong number of domains'
           )
         const pruned = supported.map((domain, i) => {
+          if (domain === available[i]) return domain
           const keep = new Set(domain)
           const before = new Set(available[i])
           if (
@@ -455,12 +588,7 @@ export async function* searchTeamRegions(
       closeRegion('excluded', space.regionSize(region))
     } else {
       const competition = options.adaptiveVariableOrdering
-        ? available.map((domain, i) => {
-            const shared = new Set(
-              available.flatMap((other, j) => (i === j ? [] : [...other]))
-            )
-            return domain.filter((id) => shared.has(id)).length
-          })
+        ? sharedCandidates(available)
         : undefined
       let choices = region
         .map(([start, end], i) => ({ i, size: end - start }))
@@ -510,20 +638,46 @@ export async function* searchTeamRegions(
           while (boundary < end && groups[boundary] === groups[choice])
             boundary++
         }
-        const remaining = region.map((range) => [...range] as SearchRange)
-        remaining[i] = [boundary, end]
-        const first = region.map((range) => [...range] as SearchRange)
-        first[i] = [choice, boundary]
-        if (boundary < end) state.frontier.push(remaining)
+        const bounds = candidateBounds?.(available)
+        let upper = regionBound
+        for (const values of bounds ?? []) {
+          let highest = Number.NEGATIVE_INFINITY
+          for (const value of values.values())
+            if (!(value <= highest))
+              highest = Number.isNaN(value) ? UNKNOWN_BOUND : value
+          upper = Math.min(upper, roundUp(highest))
+        }
+        const threshold = improvementThreshold(state.best?.evaluation.objective)
+        /** Opens the part of the region where variable i lies in the range. */
+        const open = (from: number, to: number) => {
+          const child = region.map((range) => [...range] as SearchRange)
+          child[i] = [from, to]
+          if (bounds) {
+            // candidates that propagation removed lead to no better team
+            let highest = Number.NEGATIVE_INFINITY
+            for (const id of available[i]) {
+              const index = indices[i].get(id)!
+              if (index < from || index >= to) continue
+              const value = bounds[i].get(id)!
+              if (!(value <= highest))
+                highest = Number.isNaN(value) ? UNKNOWN_BOUND : value
+            }
+            const bound = Math.min(upper, roundUp(highest))
+            if (bound <= threshold || highest === Number.NEGATIVE_INFINITY) {
+              closeRegion('excluded', space.regionSize(child))
+              return
+            }
+            state.bounds!.push(bound)
+          }
+          state.frontier.push(child)
+        }
+        if (boundary < end) open(boundary, end)
         if (
           (options.selectCandidate || options.trackCartesian) &&
           start < choice
-        ) {
-          const earlier = region.map((range) => [...range] as SearchRange)
-          earlier[i] = [start, choice]
-          state.frontier.push(earlier)
-        }
-        state.frontier.push(first)
+        )
+          open(start, choice)
+        open(choice, boundary)
         recordFrontierMaximum()
       } else {
         const assignment: SearchAssignment = Object.create(null)
@@ -555,6 +709,7 @@ export async function* searchTeamRegions(
           evaluation.objective > state.best.evaluation.objective
         ) {
           state.best = { assignment, evaluation }
+          closeBeaten()
           measureFrontier()
           yield { kind: 'incumbent', state: copyState(state) }
         }

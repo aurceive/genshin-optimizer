@@ -102,6 +102,35 @@ describe('TeamOptimizerCheckpointDataManager', () => {
     expect(storage.getString(ids[3])).toBeUndefined()
   })
 
+  it('keeps the bounds of open regions, one per region', () => {
+    const storage = createTestSandboxStorage()
+    const db = new ArtCharDatabase(1, storage)
+    const { state } = checkpoint()
+    const id = db.teamOptimizerCheckpoints.new({
+      ...checkpoint(),
+      state: { ...state, bounds: [50] },
+    })!
+    expect(id).toBeTruthy()
+    const reopened = new ArtCharDatabase(1, storage)
+    expect(reopened.teamOptimizerCheckpoints.get(id)?.state.bounds).toEqual([
+      50,
+    ])
+    for (const bounds of [[], [50, 60], [Number.POSITIVE_INFINITY]])
+      expect(
+        db.teamOptimizerCheckpoints.set(id, { state: { ...state, bounds } })
+      ).toBe(false)
+  })
+
+  it('notices an entry damaged after it was written', () => {
+    const storage = createTestSandboxStorage()
+    const db = new ArtCharDatabase(1, storage)
+    const id = db.teamOptimizerCheckpoints.new(checkpoint())!
+    expect(db.teamOptimizerCheckpoints.set(id, { timestamp: 200 })).toBe(true)
+    storage.setString(id, '{"version":6}')
+    expect(db.teamOptimizerCheckpoints.set(id, { timestamp: 300 })).toBe(false)
+    expect(storage.getString(id)).toBe('{"version":6}')
+  })
+
   it('accepts team expression targets and round-trips them', () => {
     const storage = createTestSandboxStorage()
     const db = new ArtCharDatabase(1, storage)

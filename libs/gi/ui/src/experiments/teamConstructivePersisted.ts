@@ -10,14 +10,24 @@ import type {
   RegionSearchOptions,
 } from './teamRegionSearch'
 
+/**
+ * A long search reports progress far more often than a save is worth: saving
+ * checks and writes the whole frontier. Between new records it is saved at
+ * most this often, and takes at most this share of the time.
+ */
+const SAVE_EVERY_MS = 5_000
+const SAVE_SHARE = 0.02
+/** New records may come many times a second; their saves may take this share. */
+const RECORD_SAVE_SHARE = 0.1
+
 export async function* runPersistedConstructiveTeamSearch(
   database: ArtCharDatabase,
   teamId: string,
   objective: TeamTargetSpec,
   constraints: { target: TeamTargetSpec; minimum: number }[],
   options: {
-    maxRegions: number
-    progressEvery: number
+    maxRegions?: number
+    progressEvery?: number
     signal?: AbortSignal
     resumeId?: string
     metrics?: RegionSearchMetrics
@@ -47,6 +57,9 @@ export async function* runPersistedConstructiveTeamSearch(
   let runId = options.resumeId
   let last: RegionSearchEvent['state'] | undefined = previous?.state
   let terminal = false
+  let nextSave = Number.NEGATIVE_INFINITY
+  let nextRecordSave = Number.NEGATIVE_INFINITY
+  let unsavedRecord = false
 
   function save(
     state: RegionSearchEvent['state'],
@@ -96,12 +109,24 @@ export async function* runPersistedConstructiveTeamSearch(
       last = event.state
       if (event.kind === 'finished' && !event.reason)
         throw new Error('Finished search did not report a reason')
-      const id = save(
-        event.state,
-        event.kind === 'finished' && event.reason ? event.reason : 'running'
-      )
+      const now = performance.now()
+      if (event.kind === 'incumbent') unsavedRecord = true
+      if (
+        event.kind === 'finished' ||
+        !runId ||
+        now >= (unsavedRecord ? nextRecordSave : nextSave)
+      ) {
+        save(
+          event.state,
+          event.kind === 'finished' && event.reason ? event.reason : 'running'
+        )
+        const spent = performance.now() - now
+        nextSave = now + Math.max(SAVE_EVERY_MS, spent / SAVE_SHARE)
+        nextRecordSave = now + spent / RECORD_SAVE_SHARE
+        unsavedRecord = false
+      }
       if (event.kind === 'finished') terminal = true
-      yield { ...event, runId: id }
+      yield { ...event, runId: runId! }
     }
   } catch (error) {
     terminal = true
