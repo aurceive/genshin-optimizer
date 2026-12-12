@@ -26,9 +26,10 @@ import {
   createRegionBound,
 } from './teamIntervalBound'
 import {
+  better,
   createLocalSearch,
   type LocalAssignment,
-  type StartAssignment,
+  type LocalScore,
 } from './teamLocalSearch'
 import { memberEnvelope } from './teamMemberEnvelope'
 import {
@@ -60,8 +61,6 @@ export type PreparedTeamSearch = {
   /** Local search for a starting record; absent for empty domains. */
   local?: {
     search: ReturnType<typeof createLocalSearch>
-    /** The selected builds, members outside the domains left undefined. */
-    start: StartAssignment
     toAssignment: (assign: LocalAssignment) => SearchAssignment
   }
 }
@@ -126,8 +125,11 @@ export async function* runConstructiveTeamSearch(
     constraints
   )
   const seeds = await localSeeds(prepared, {
-    // a resumed search already has its record
-    ms: options.resume ? 0 : (options.localSearchMs ?? LOCAL_SEARCH_MS),
+    // a resumed search keeps its record; a finished one needs none
+    ms:
+      options.resume?.best || options.resume?.frontier.length === 0
+        ? 0
+        : (options.localSearchMs ?? LOCAL_SEARCH_MS),
     signal: options.signal,
   })
   if (options.metrics)
@@ -135,37 +137,84 @@ export async function* runConstructiveTeamSearch(
   yield* searchTeamRegions({ ...prepared.options, ...options, seeds })
 }
 
+/** Starts that must end in the same best value before the search is content. */
+const LOCAL_SEARCH_AGREEMENT = 3
+
+/** Reproducible uniform numbers in [0, 1) (mulberry32). */
+function seededRandom(seed: number) {
+  let state = seed
+  return () => {
+    state = (state + 0x6d2b79f5) | 0
+    let t = Math.imul(state ^ (state >>> 15), 1 | state)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
 /**
  * Starting records from the local search (descent and kick-and-repair) within
  * a time budget; the region search verifies them before using any.
+ *
+ * The selected builds are never read: the first start is an empty team, the
+ * others are random teams from fixed seeds, so the same inventory and targets
+ * give the same starts. It ends once several starts agree on the best value,
+ * which is evidence of a good record, not a proof.
  */
 export async function localSeeds(
   prepared: PreparedTeamSearch,
-  options: { ms: number; signal?: AbortSignal; log?: (message: string) => void }
+  options: {
+    ms: number
+    signal?: AbortSignal
+    log?: (message: string) => void
+    /** Skip the empty start and use these seeds onwards (for experiments). */
+    firstSeed?: number
+  }
 ): Promise<SearchAssignment[]> {
   const local = prepared.local
   if (!local || options.ms <= 0) return []
   const deadline = performance.now() + options.ms
   let last = performance.now()
-  let found: LocalAssignment | undefined
+  let best: { assign: LocalAssignment; value: LocalScore } | undefined
+  let agreement = 0
   const stop = () => !!options.signal?.aborted || performance.now() > deadline
-  await local.search.run(local.start, {
-    shouldStop: stop,
-    log: options.log,
-    onRecord: (assign, value) => {
-      options.log?.(`record ${value.objective} (deficit ${value.deficit})`)
-      if (value.deficit === 0) found = assign
-    },
-    yieldNow: async () => {
-      const now = performance.now()
-      if (now - last > 50) {
-        await new Promise<void>((resolve) => setTimeout(resolve, 0))
-        last = performance.now()
-      }
-      return stop()
-    },
-  })
-  return found ? [local.toAssignment(found)] : []
+  const firstSeed = options.firstSeed ?? 0
+  for (
+    let seed = firstSeed, failures = 0;
+    !stop() && agreement < LOCAL_SEARCH_AGREEMENT && failures < 10;
+    seed++
+  ) {
+    const start =
+      seed === 0
+        ? prepared.evaluator.members.map(() => undefined)
+        : local.search.randomStart(seededRandom(seed))
+    let foundHere = false
+    const result = await local.search.run(start, {
+      shouldStop: stop,
+      log: options.log,
+      onRecord: (assign, value) => {
+        foundHere = true
+        if (!better(value, best?.value)) return
+        options.log?.(
+          `start ${seed}: record ${value.objective} (deficit ${value.deficit})`
+        )
+        best = { assign, value }
+        agreement = 0
+      },
+      yieldNow: async () => {
+        const now = performance.now()
+        if (now - last > 50) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 0))
+          last = performance.now()
+        }
+        return stop()
+      },
+    })
+    if (!foundHere) failures++
+    else if (result && !stop() && !better(best!.value, result.value))
+      agreement++
+    options.log?.(`start ${seed}: ${result?.value.objective}`)
+  }
+  return best?.value.deficit === 0 ? [local.toAssignment(best.assign)] : []
 }
 
 /**
@@ -680,15 +729,6 @@ export async function prepareConstructiveTeamSearch(
         : []
     })
   )
-  const inDomain = (mi: number, slot: number, id: string | undefined) =>
-    !!id && dense[mi * allArtifactSlotKeys.length + slot].has(id)
-  const start: StartAssignment = evaluator.members.map(({ teamCharId }, mi) => {
-    const ids = evaluator.initial[teamCharId]
-    return ids?.length === allArtifactSlotKeys.length &&
-      ids.every((id, slot) => inDomain(mi, slot, id))
-      ? [...ids]
-      : undefined
-  })
   const local = {
     search: createLocalSearch({
       pools,
@@ -730,7 +770,6 @@ export async function prepareConstructiveTeamSearch(
             : '',
       },
     }),
-    start,
     toAssignment: (assign: LocalAssignment): SearchAssignment => {
       if (assign.length !== memberCount) throw new Error('Wrong team size')
       const result: SearchAssignment = Object.create(null)

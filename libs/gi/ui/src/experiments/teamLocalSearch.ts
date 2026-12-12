@@ -57,11 +57,18 @@ export type LocalSearchModel = {
 
 export type LocalScore = { deficit: number; objective: number }
 
+/** Is `a` above `b` by more than rounding noise, whatever the signs? */
+const above = (a: number, b: number) =>
+  a > b &&
+  (!Number.isFinite(a - b) ||
+    a - b > 1e-12 * Math.max(Math.abs(a), Math.abs(b)))
+
 /** Lexicographic: smaller constraint deficit first, then larger objective. */
 export function better(a: LocalScore, b: LocalScore | undefined) {
   if (!b) return true
-  if (a.deficit !== b.deficit) return a.deficit < b.deficit
-  return a.objective > b.objective * (1 + 1e-12) + 1e-300
+  if (above(b.deficit, a.deficit)) return true
+  if (above(a.deficit, b.deficit)) return false
+  return above(a.objective, b.objective)
 }
 
 const SLOTS = 5
@@ -263,9 +270,10 @@ export function createLocalSearch(model: LocalSearchModel) {
   ): { ids: string[]; score: LocalScore } | undefined {
     const base = inputs(assign, mi)
     const hint = assign[mi] ?? []
+    // slots with few candidates first: wide slots are then entered less often
     const doms = pools[mi].map((pool, slot) => {
       const dominators = dominatorsOf(mi, slot)
-      return pool
+      const list = pool
         .filter(
           (id) =>
             !exclude.has(id) &&
@@ -275,26 +283,33 @@ export function createLocalSearch(model: LocalSearchModel) {
           id,
           c: contribution(mi, slot, id),
           set: model.set(id),
-          q: 0,
+          q: { deficit: 0, objective: 0 },
         }))
+      return { slot, list }
     })
-    if (doms.some((d) => !d.length)) return undefined
+    if (doms.some((d) => !d.list.length)) return undefined
+    doms.sort((a, b) => a.list.length - b.list.length || a.slot - b.slot)
     // order each slot by the objective with the hint in the other slots
     const v = new Float64Array(base)
-    for (const [slot, d] of doms.entries()) {
+    for (const { slot, list } of doms) {
       v.set(base)
       hint.forEach((id, s) => {
         if (s === slot || !id) return
         const c = contribution(mi, s, id)
         for (let k = 0; k < inputCount; k++) v[k] += c[k]
       })
-      for (const a of d) {
+      for (const a of list) {
         for (let k = 0; k < inputCount; k++) v[k] += a.c[k]
-        const s = score(model.evaluate(v))
-        a.q = s.deficit > 0 ? -s.deficit * 1e300 : s.objective
+        a.q = score(model.evaluate(v))
         for (let k = 0; k < inputCount; k++) v[k] -= a.c[k]
       }
-      d.sort((a, b) => b.q - a.q)
+      list.sort((a, b) =>
+        a.q.deficit !== b.q.deficit
+          ? a.q.deficit - b.q.deficit
+          : a.q.objective === b.q.objective
+            ? 0
+            : b.q.objective - a.q.objective
+      )
     }
     const counts = model.countInputs(mi)
     const isCount = new Set(counts.map(({ input }) => input))
@@ -311,22 +326,31 @@ export function createLocalSearch(model: LocalSearchModel) {
       for (let k = 0; k < inputCount; k++) {
         let lo = Number.POSITIVE_INFINITY
         let hi = Number.NEGATIVE_INFINITY
-        for (const a of doms[s]) {
+        for (const a of doms[s].list) {
           if (a.c[k] < lo) lo = a.c[k]
           if (a.c[k] > hi) hi = a.c[k]
         }
         sufLo[s][k] = sufLo[s + 1][k] + lo
         sufHi[s][k] = sufHi[s + 1][k] + hi
       }
-    const restSets = doms.map((d) => new Set(d.map((a) => a.set)))
+    const restSets = doms.map((d) => new Set(d.list.map((a) => a.set)))
     const canComplete = completer(model.setRules(mi), [
-      ...new Set(doms.flatMap((d) => d.map((a) => a.set))),
+      ...new Set(doms.flatMap((d) => d.list.map((a) => a.set))),
     ])
     const chosen: string[] = []
     const setCounts = new Map<string, number>()
     let best: LocalScore | undefined
     let bestIds: string[] | undefined
     const pick: string[] = []
+    // a usable current build is the record to beat, so prunes from the start
+    if (
+      hint.length === SLOTS &&
+      memberValid(assign, mi) &&
+      !hint.some((id) => exclude.has(id))
+    ) {
+      best = score(model.evaluate(inputs(assign)))
+      bestIds = [...hint]
+    }
     const cur = new Float64Array(base)
     const lo = new Float64Array(inputCount)
     const hi = new Float64Array(inputCount)
@@ -407,8 +431,19 @@ export function createLocalSearch(model: LocalSearchModel) {
             const gap = minima[k] - up(k + 1)
             if (gap > 0) deficit += gap / scale[k]
           }
-          if (deficit > target.deficit * (1 + 1e-12) + 1e-15) return
-          if (target.deficit > 0 || !(up(0) <= target.objective * (1 + 1e-12)))
+          // up(0) may be NaN (unknown): keep such prefixes
+          const objective = up(0)
+          if (
+            better(
+              {
+                deficit,
+                objective: Number.isNaN(objective)
+                  ? Number.POSITIVE_INFINITY
+                  : objective,
+              },
+              target
+            )
+          )
             found = true
           return
         }
@@ -447,8 +482,8 @@ export function createLocalSearch(model: LocalSearchModel) {
       }
       if (s > 0 && !canComplete(setCounts, SLOTS - s)) return
       if (!hopeful(s, restSets)) return
-      for (const a of doms[s]) {
-        pick[s] = a.id
+      for (const a of doms[s].list) {
+        pick[doms[s].slot] = a.id
         chosen[s] = a.set
         setCounts.set(a.set, (setCounts.get(a.set) ?? 0) + 1)
         for (let k = 0; k < inputCount; k++) cur[k] += a.c[k]
@@ -465,19 +500,98 @@ export function createLocalSearch(model: LocalSearchModel) {
   const othersUsed = (assign: StartAssignment, mi: number) =>
     new Set(assign.flatMap((ids, j) => (j === mi || !ids ? [] : ids)))
 
-  /** Members without a build, or whose build breaks a set rule, rebuild. */
-  function repairSets(
+  /**
+   * Make a start valid: members without a build, whose build breaks a set rule
+   * or holds an artifact of a member before them rebuild. When a member finds
+   * no build because the others hold its scarce pieces, it goes first and the
+   * rest rebuild around it.
+   */
+  function repair(
     start: StartAssignment,
     opts: StepOptions
   ): LocalAssignment | undefined {
-    const assign = start.map((ids) => ids && [...ids])
-    for (let mi = 0; mi < members; mi++) {
-      if (memberValid(assign, mi)) continue
-      const r = step(assign, mi, othersUsed(assign, mi), opts, 'sets')
-      if (!r) return undefined
-      assign[mi] = r.ids
+    const initial = start.map((ids, mi) =>
+      memberValid(start, mi) ? [...ids!] : undefined
+    )
+    const all = initial.map((_, mi) => mi)
+    let order = [
+      ...all.filter((mi) => initial[mi]),
+      ...all.filter((mi) => !initial[mi]),
+    ]
+    const promoted = new Set<number>()
+    for (;;) {
+      const assign: StartAssignment = [...initial]
+      const used = new Set<string>()
+      let failed: number | undefined
+      for (const mi of order) {
+        if (!assign[mi] || assign[mi]!.some((id) => used.has(id))) {
+          assign[mi] = undefined
+          const r = step(assign, mi, used, opts, 'build')
+          if (!r) {
+            failed = mi
+            break
+          }
+          assign[mi] = r.ids
+        }
+        for (const id of assign[mi]!) used.add(id)
+      }
+      if (failed === undefined) return assign as LocalAssignment
+      // promoted twice: members compete for the same scarce pieces
+      if (promoted.has(failed) || order[0] === failed) return undefined
+      promoted.add(failed)
+      order = [failed, ...order.filter((mi) => mi !== failed)]
     }
-    return assign as LocalAssignment
+  }
+
+  const completers = new Map<number, ReturnType<typeof completer>>()
+  /**
+   * A random valid team: for each member in random order, uniformly drawn free
+   * artifacts slot by slot, skipping draws that no completion can bring within
+   * the set rules. Members that find nothing stay undefined for `run` to build.
+   */
+  function randomStart(random: () => number): StartAssignment {
+    const shuffled = <T>(items: readonly T[]) => {
+      const list = [...items]
+      for (let i = list.length - 1; i > 0; i--) {
+        const j = Math.floor(random() * (i + 1))
+        ;[list[i], list[j]] = [list[j], list[i]]
+      }
+      return list
+    }
+    const assign: StartAssignment = pools.map(() => undefined)
+    const used = new Set<string>()
+    for (const mi of shuffled(pools.map((_, i) => i))) {
+      let canComplete = completers.get(mi)
+      if (!canComplete) {
+        canComplete = completer(model.setRules(mi), [
+          ...new Set(pools[mi].flatMap((pool) => pool.map(model.set))),
+        ])
+        completers.set(mi, canComplete)
+      }
+      for (let attempt = 0; attempt < 50 && !assign[mi]; attempt++) {
+        const ids: string[] = []
+        const counts = new Map<string, number>()
+        for (const [done, slot] of shuffled([0, 1, 2, 3, 4]).entries()) {
+          const id = shuffled(pools[mi][slot]).find((candidate) => {
+            if (used.has(candidate)) return false
+            const set = model.set(candidate)
+            counts.set(set, (counts.get(set) ?? 0) + 1)
+            if (canComplete!(counts, SLOTS - done - 1)) return true
+            counts.set(set, counts.get(set)! - 1)
+            return false
+          })
+          if (id === undefined) break
+          ids[slot] = id
+        }
+        if (
+          ids.filter((id) => id !== undefined).length === SLOTS &&
+          model.setsAllowed(mi, ids.map(model.set))
+        )
+          assign[mi] = ids
+      }
+      for (const id of assign[mi] ?? []) used.add(id)
+    }
+    return assign
   }
 
   type StepOptions = {
@@ -487,6 +601,7 @@ export function createLocalSearch(model: LocalSearchModel) {
     stats?: { nodes: number }
     log?: (message: string) => void
   }
+  const steps = new Map<string, { ids: string[]; score: LocalScore }>()
   function step(
     assign: StartAssignment,
     mi: number,
@@ -494,9 +609,28 @@ export function createLocalSearch(model: LocalSearchModel) {
     opts: StepOptions,
     kind: string
   ) {
+    // different starts reach the same teams: an exact step depends only on the
+    // others' builds and the excluded artifacts
+    const key = `${mi}|${assign
+      .map((ids, j) => (j === mi ? '' : (ids?.join() ?? '-')))
+      .join('|')}|${[...exclude].sort().join()}`
+    const known = steps.get(key)
+    if (known) return known
     const started = performance.now()
     const stats = { nodes: 0 }
-    const r = memberBest(assign, mi, exclude, stats, opts.shouldStop, opts.log)
+    let cut = false
+    const r = memberBest(
+      assign,
+      mi,
+      exclude,
+      stats,
+      opts.shouldStop && (() => (cut ||= opts.shouldStop!())),
+      opts.log
+    )
+    if (r && !cut) {
+      if (steps.size >= 4096) steps.clear()
+      steps.set(key, r)
+    }
     if (opts.stats) opts.stats.nodes += stats.nodes
     opts.log?.(
       `${kind} member ${mi}: ${stats.nodes} nodes, ${Math.round(performance.now() - started)} ms, ${r ? r.score.objective : 'none'}`
@@ -542,7 +676,7 @@ export function createLocalSearch(model: LocalSearchModel) {
     opts.log?.(
       `start: ${start.map((ids, mi) => (ids ? (memberValid(start, mi) ? 'ok' : 'invalid') : 'missing')).join(' ')}`
     )
-    const repaired = repairSets(start, opts)
+    const repaired = repair(start, opts)
     if (!repaired) return undefined
     let { assign: best, value } = await descend(repaired, opts)
     opts.onRecord?.(best, value)
@@ -588,5 +722,5 @@ export function createLocalSearch(model: LocalSearchModel) {
     return { assign: best, value }
   }
 
-  return { evaluateTeam, memberBest, descend, run }
+  return { evaluateTeam, memberBest, descend, randomStart, run }
 }

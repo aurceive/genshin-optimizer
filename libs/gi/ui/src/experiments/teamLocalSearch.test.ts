@@ -1,4 +1,6 @@
+import { localSeeds, type PreparedTeamSearch } from './teamConstructiveSearch'
 import {
+  better,
   createLocalSearch,
   type LocalAssignment,
   type LocalSearchModel,
@@ -17,7 +19,7 @@ function random(seed: number) {
  * count of set A per member). Objective (x0 + 1)(y1 + 1) + 0.1 x1 y0 + 3 [a0
  * >= 4], constraint x1 + y1 >= floor. Member 0 must hold four pieces of A.
  */
-function model(seed: number, floor: number) {
+function model(seed: number, floor: number, offset = 0) {
   const next = random(seed)
   const pools = [0, 1, 2, 3, 4].map((slot) =>
     [0, 1, 2].map((j) => `s${slot}_${j}`)
@@ -29,7 +31,7 @@ function model(seed: number, floor: number) {
   )
   const sets = new Map(pools.flat().map((id) => [id, next() < 0.6 ? 'A' : 'B']))
   const f = (v: ArrayLike<number>) =>
-    (v[0] + 1) * (v[4] + 1) + 0.1 * v[3] * v[1] + (v[2] >= 4 ? 3 : 0)
+    (v[0] + 1) * (v[4] + 1) + 0.1 * v[3] * v[1] + (v[2] >= 4 ? 3 : 0) + offset
   const m: LocalSearchModel = {
     pools: [pools, pools],
     contribution: (member, _slot, id) => {
@@ -76,9 +78,13 @@ function* builds(pools: string[][]): Generator<string[]> {
 }
 
 describe('team local search', () => {
-  it('finds the exact best member build', () => {
+  it.each([
+    [4, 0],
+    [4, -1000],
+    [1000, 0],
+  ])('finds the exact best member build (floor %d, offset %d)', (floor, offset) => {
     for (let seed = 1; seed <= 20; seed++) {
-      const { m, pools } = model(seed, 4)
+      const { m, pools } = model(seed, floor, offset)
       const search = createLocalSearch(m)
       const other = pools.map((p) => p[2])
       // member 0 with member 1 fixed, and member 1 with member 0 fixed
@@ -97,7 +103,7 @@ describe('team local search', () => {
             })
           )
           const [objective, sum] = m.evaluate(v) as number[]
-          const s = { deficit: Math.max(0, (4 - sum) / 4), objective }
+          const s = { deficit: Math.max(0, (floor - sum) / floor), objective }
           if (
             !brute ||
             s.deficit < brute.deficit ||
@@ -174,5 +180,222 @@ describe('team local search', () => {
         Number.POSITIVE_INFINITY
       )
     }
+  })
+
+  it('ranks scores of any sign and size', () => {
+    const at = (deficit: number, objective: number) => ({ deficit, objective })
+    const inf = Number.POSITIVE_INFINITY
+    expect(better(at(0, -5), at(0, -5))).toBe(false)
+    expect(better(at(0, -4), at(0, -5))).toBe(true)
+    expect(better(at(0, -5), at(0, -4))).toBe(false)
+    expect(better(at(0, 0), at(0, 0))).toBe(false)
+    expect(better(at(0, -inf), at(0, -inf))).toBe(false)
+    expect(better(at(0, 1), at(0, -inf))).toBe(true)
+    expect(better(at(3, 1), at(inf, -inf))).toBe(true)
+    expect(better(at(inf, -inf), at(3, 1))).toBe(false)
+    expect(better(at(0, 1), at(1e-14, 9))).toBe(true)
+    // equal up to rounding: the objective decides
+    expect(better(at(0.3, 2), at(0.1 + 0.2, 1))).toBe(true)
+  })
+
+  /** Members share all pools; input m is the only stat of member m. */
+  function edgeModel(o: {
+    members: number
+    perSlot: number
+    objective: (v: ArrayLike<number>) => number
+    constraint?: { f: (v: ArrayLike<number>) => number; minimum: number }
+    /** This member needs four pieces of R, which only item 0 of a slot is. */
+    needsRare?: number
+  }) {
+    const next = random(7)
+    const pools = [0, 1, 2, 3, 4].map((slot) =>
+      Array.from({ length: o.perSlot }, (_, j) => `s${slot}_${j}`)
+    )
+    const stats = new Map(
+      pools
+        .flat()
+        .map((id) => [
+          id,
+          Array.from({ length: o.members }, () => 1 + next() * 3),
+        ])
+    )
+    const outputs = (v: ArrayLike<number>) => [
+      o.objective(v),
+      ...(o.constraint ? [o.constraint.f(v)] : []),
+    ]
+    const set = (id: string) =>
+      o.needsRare !== undefined && id.endsWith('_0') ? 'R' : 'A'
+    const any = new Set([0, 1, 2, 3, 4, 5])
+    const m: LocalSearchModel = {
+      pools: Array.from({ length: o.members }, () => pools),
+      contribution: (member, _slot, id) => {
+        const v = new Float64Array(o.members)
+        v[member] = stats.get(id)![member]
+        return v
+      },
+      set,
+      setRules: (member) =>
+        member === o.needsRare
+          ? {
+              allowed: (key) => new Set(key === 'R' ? [0, 4, 5] : [0, 1]),
+              rainbow: new Set([0, 1]),
+            }
+          : { allowed: () => any, rainbow: any },
+      setsAllowed: (member, sets) =>
+        member !== o.needsRare || sets.filter((key) => key === 'R').length >= 4,
+      evaluate: outputs,
+      // every output below is nondecreasing in every input
+      intervals: (lo, hi) => {
+        const high = outputs(hi)
+        return outputs(lo).flatMap((value, i) => [value, high[i]])
+      },
+      minima: o.constraint ? [o.constraint.minimum] : [],
+      inputCount: o.members,
+      countInputs: () => [],
+    }
+    return { m, pools }
+  }
+  const total = (v: ArrayLike<number>) =>
+    Array.from(v).reduce((sum, x) => sum + x, 0)
+  const empty = (members: number) =>
+    Array.from({ length: members }, () => undefined)
+
+  it('does not slow down on negative objectives or unreachable constraints', async () => {
+    const run = async (
+      objective: (v: ArrayLike<number>) => number,
+      constraint?: { f: (v: ArrayLike<number>) => number; minimum: number }
+    ) => {
+      const { m } = edgeModel({
+        members: 4,
+        perSlot: 12,
+        objective,
+        constraint,
+      })
+      const stats = { nodes: 0 }
+      const r = await createLocalSearch(m).run(empty(4), { stats })
+      return { ...r!, nodes: stats.nodes }
+    }
+    const plain = await run(total)
+    const negative = await run((v) => total(v) - 1000)
+    expect(negative.assign).toEqual(plain.assign)
+    expect(negative.nodes).toBeLessThan(plain.nodes * 2)
+    const unreachable = await run(total, { f: (v) => v[0], minimum: 100 })
+    expect(unreachable.value.deficit).toBeGreaterThan(0)
+    expect(unreachable.nodes).toBeLessThan(plain.nodes * 10)
+  })
+
+  it('builds the member with scarce pieces first when the others took them', async () => {
+    const { m } = edgeModel({
+      members: 4,
+      perSlot: 12,
+      objective: total,
+      needsRare: 3,
+    })
+    const search = createLocalSearch(m)
+    const r = await search.run(empty(4))
+    expect(r).toBeDefined()
+    expect(search.evaluateTeam(r!.assign).deficit).toBe(0)
+  })
+
+  it('repairs starts that share artifacts', async () => {
+    const { m, pools } = edgeModel({
+      members: 4,
+      perSlot: 12,
+      objective: total,
+    })
+    const build = (j: number) => pools.map((pool) => pool[j])
+    const search = createLocalSearch(m)
+    const start = [build(0), build(0), build(1), build(1)]
+    expect(search.evaluateTeam(start).deficit).toBe(Number.POSITIVE_INFINITY)
+    const r = await search.run(start)
+    expect(new Set(r!.assign.flat()).size).toBe(20)
+  })
+
+  it('reports nothing when a slot has fewer pieces than members', async () => {
+    const { m } = edgeModel({ members: 4, perSlot: 3, objective: total })
+    expect(await createLocalSearch(m).run(empty(4))).toBeUndefined()
+  })
+
+  it('draws reproducible valid random teams', () => {
+    const { m } = edgeModel({
+      members: 4,
+      perSlot: 12,
+      objective: total,
+      needsRare: 3,
+    })
+    const search = createLocalSearch(m)
+    const teams = new Set<string>()
+    for (let seed = 1; seed <= 20; seed++) {
+      const team = search.randomStart(random(seed))
+      expect(search.randomStart(random(seed))).toEqual(team)
+      const built = team.flatMap((ids) => ids ?? [])
+      expect(new Set(built).size).toBe(built.length)
+      team.forEach((ids, mi) => {
+        if (ids) expect(m.setsAllowed(mi, ids.map(m.set))).toBe(true)
+      })
+      teams.add(JSON.stringify(team))
+    }
+    expect(teams.size).toBe(20)
+  })
+
+  describe('starting records', () => {
+    const prepared = (
+      m: LocalSearchModel,
+      search = createLocalSearch(m)
+    ): PreparedTeamSearch =>
+      ({
+        evaluator: {
+          members: m.pools.map((_, mi) => ({ teamCharId: `t${mi}` })),
+          get initial() {
+            throw new Error('The selected builds must not be read')
+          },
+        },
+        local: {
+          search,
+          toAssignment: (assign: LocalAssignment) =>
+            Object.fromEntries(assign.map((ids, mi) => [`t${mi}`, ids])),
+        },
+      }) as unknown as PreparedTeamSearch
+
+    it('do not depend on the selected builds and stop on agreement', async () => {
+      const { m } = edgeModel({ members: 3, perSlot: 8, objective: total })
+      const log: string[] = []
+      const seeds = await localSeeds(prepared(m), {
+        ms: 60_000,
+        log: (message) => log.push(message),
+      })
+      expect(seeds.length).toBe(1)
+      expect(await localSeeds(prepared(m), { ms: 60_000 })).toEqual(seeds)
+      expect(
+        log.filter((line) => /^start \d+: [\d.]+$/.test(line)).length
+      ).toBeGreaterThanOrEqual(3)
+    })
+
+    it('are absent when a constraint cannot be met or no team exists', async () => {
+      const unreachable = edgeModel({
+        members: 2,
+        perSlot: 4,
+        objective: total,
+        constraint: { f: (v) => v[0], minimum: 100 },
+      })
+      expect(await localSeeds(prepared(unreachable.m), { ms: 60_000 })).toEqual(
+        []
+      )
+      const scarce = edgeModel({ members: 4, perSlot: 3, objective: total })
+      expect(await localSeeds(prepared(scarce.m), { ms: 60_000 })).toEqual([])
+    })
+
+    it('are absent without time or after cancellation', async () => {
+      const { m } = edgeModel({ members: 2, perSlot: 4, objective: total })
+      expect(await localSeeds(prepared(m), { ms: 0 })).toEqual([])
+      const controller = new AbortController()
+      controller.abort()
+      expect(
+        await localSeeds(prepared(m), {
+          ms: 60_000,
+          signal: controller.signal,
+        })
+      ).toEqual([])
+    })
   })
 })
