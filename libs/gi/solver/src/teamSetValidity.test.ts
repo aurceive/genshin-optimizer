@@ -245,4 +245,62 @@ describe('supportedArtifactSetDomains', () => {
         }
       }
   })
+
+  test('agrees with checking every choice separately', () => {
+    // the definition: narrow the slot to the set, then check the whole team
+    const reference = (
+      domains: readonly ReadonlySet<ArtifactSetKey>[],
+      exclusion: ArtSetExclusion
+    ) => {
+      let current = domains.map((domain) => new Set(domain))
+      while (true) {
+        if (!areArtifactSetDomainsPossible(current, exclusion)) return undefined
+        const next = current.map((domain, slot) =>
+          domain.size === 1
+            ? domain
+            : new Set(
+                [...domain].filter((key) =>
+                  areArtifactSetDomainsPossible(
+                    current.map((other, i) =>
+                      i === slot ? new Set([key]) : other
+                    ),
+                    exclusion
+                  )
+                )
+              )
+        )
+        if (next.every((domain, i) => domain.size === current[i].size))
+          return next
+        current = next
+      }
+    }
+    let state = 1
+    const random = (n: number) => {
+      state = (state * 1103515245 + 12345) % 2147483648
+      return Math.floor((state / 2147483648) * n)
+    }
+    const keys = set('Adventurer', 'Berserker', 'Instructor', 'Gambler')
+    const excluded = [[2], [4], [2, 4]]
+    let rejected = 0
+    let narrowed = 0
+    for (let i = 0; i < 20000; i++) {
+      const exclusion: ArtSetExclusion = {}
+      for (const key of [...keys, 'rainbow' as const])
+        if (random(2)) exclusion[key] = excluded[random(3)] as (2 | 4)[]
+      const domains = Array.from({ length: 5 }, () => {
+        const domain = new Set(keys.filter(() => random(2)))
+        return domain.size ? domain : new Set([keys[random(4)]])
+      })
+      const expected = reference(domains, exclusion)
+      const result = supportedArtifactSetDomains(domains, exclusion)
+      expect(result?.map((domain) => [...domain])).toEqual(
+        expected?.map((domain) => [...domain])
+      )
+      if (!expected) rejected++
+      else if (expected.some((domain, s) => domain.size < domains[s].size))
+        narrowed++
+    }
+    expect(rejected).toBeGreaterThan(100)
+    expect(narrowed).toBeGreaterThan(100)
+  })
 })

@@ -9,8 +9,11 @@ import {
   exportTeamProblem,
   type RegionSearchEvent,
   runPersistedConstructiveTeamSearch,
+  runTeamSearchInWorkers,
+  type TeamSearchStarts,
   type TeamTargetSpec,
   teamProblemFileName,
+  useNumWorkers,
 } from '@genshin-optimizer/gi/ui'
 import AddIcon from '@mui/icons-material/Add'
 import CloseIcon from '@mui/icons-material/Close'
@@ -32,10 +35,15 @@ import {
   TextField,
   Typography,
 } from '@mui/material'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import CurrentTeamCard from './CurrentTeamCard'
-import TeamTargetsCard from './TeamTargetsCard'
+import CurrentTeamCardBase from './CurrentTeamCard'
+import TeamTargetsCardBase from './TeamTargetsCard'
+
+// Progress arrives several times a second, and these cards calculate whole
+// teams: they must not render again unless their own data changes.
+const CurrentTeamCard = memo(CurrentTeamCardBase)
+const TeamTargetsCard = memo(TeamTargetsCardBase)
 
 type ConstraintRow = { value: string; minimum: string }
 
@@ -91,6 +99,8 @@ export default function ConstructiveTeamOptimizer({
   const [selectedRunId, setSelectedRunId] = useState('')
   const [error, setError] = useState('')
   const [running, setRunning] = useState(false)
+  const [starts, setStarts] = useState<TeamSearchStarts>()
+  const [threads] = useNumWorkers()
   const abort = useRef<AbortController>()
   const mounted = useRef(true)
   // Saved searches from earlier versions were never removed; bring them
@@ -157,6 +167,7 @@ export default function ConstructiveTeamOptimizer({
     setRunConfig(config)
     setError('')
     setEvent(undefined)
+    setStarts(undefined)
     try {
       for await (const update of runPersistedConstructiveTeamSearch(
         database,
@@ -168,6 +179,14 @@ export default function ConstructiveTeamOptimizer({
           progressEvery: 100,
           signal: controller.signal,
           resumeId: savedRun?.[0],
+          search: (db, id, target, limits, searchOptions) =>
+            runTeamSearchInWorkers(db, id, target, limits, {
+              ...searchOptions,
+              threads,
+              onStarts: (update) => {
+                if (mounted.current) setStarts(update)
+              },
+            }),
         }
       )) {
         if (mounted.current) {
@@ -407,6 +426,7 @@ export default function ConstructiveTeamOptimizer({
         status={status}
         running={running}
         runBudget={runBudget}
+        starts={starts}
       />
       {error && <Alert severity="error">{error}</Alert>}
       {!running && !event && saved?.[1].status === 'failed' && (
@@ -436,11 +456,13 @@ function ProgressCard({
   status,
   running,
   runBudget,
+  starts,
 }: {
   state: RegionSearchEvent['state'] | undefined
   status: string | undefined
   running: boolean
   runBudget: number
+  starts: TeamSearchStarts | undefined
 }) {
   const { t } = useTranslation('page_team')
   const accounting = state?.accounting
@@ -465,9 +487,20 @@ function ProgressCard({
         />
         {!state ? (
           <Typography color="text.secondary">
-            {running
-              ? t('constructiveTeamOptimizer.preparing')
-              : t('constructiveTeamOptimizer.noRun')}
+            {!running
+              ? t('constructiveTeamOptimizer.noRun')
+              : !starts?.prepared
+                ? t('constructiveTeamOptimizer.preparing')
+                : `${t('constructiveTeamOptimizer.starts', {
+                    count: starts.finished,
+                    agreement: starts.agreement,
+                  })} ${
+                    starts.best?.feasible
+                      ? t('constructiveTeamOptimizer.startsBest', {
+                          value: starts.best.objective.toLocaleString(),
+                        })
+                      : t('constructiveTeamOptimizer.noSolution')
+                  }`}
           </Typography>
         ) : (
           <>
@@ -500,7 +533,13 @@ function ProgressCard({
   )
 }
 
-function ResultCard({
+/** Every progress event is a new object, so compare the contents. */
+const ResultCard = memo(
+  ResultCardBase,
+  (before, after) => JSON.stringify(before) === JSON.stringify(after)
+)
+
+function ResultCardBase({
   teamId,
   best,
   objective,

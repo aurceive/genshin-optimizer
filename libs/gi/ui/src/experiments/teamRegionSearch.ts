@@ -120,6 +120,8 @@ export type RegionSearchOptions = {
   resume?: RegionSearchState
 }
 
+const PAUSE_EVERY_MS = 100
+
 function copyState(state: RegionSearchState): RegionSearchState {
   return {
     domains: state.domains,
@@ -311,6 +313,7 @@ export async function* searchTeamRegions(
   }
 
   let processed = 0
+  let paused = performance.now()
   while (
     state.frontier.length &&
     processed < maxRegions &&
@@ -560,7 +563,14 @@ export async function* searchTeamRegions(
     if (processed % progressEvery === 0) {
       measureFrontier()
       yield { kind: 'progress', state: copyState(state) }
+    }
+    // let the thread take a cancellation even when regions are slow
+    if (
+      processed % progressEvery === 0 ||
+      performance.now() - paused > PAUSE_EVERY_MS
+    ) {
       await new Promise<void>((resolve) => setTimeout(resolve, 0))
+      paused = performance.now()
     }
   }
   measureFrontier()

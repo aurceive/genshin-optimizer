@@ -34,6 +34,7 @@ import {
 import { memberEnvelope } from './teamMemberEnvelope'
 import {
   type RegionSearchOptions,
+  type RegionSearchState,
   type RegionVariable,
   searchTeamRegions,
 } from './teamRegionSearch'
@@ -61,6 +62,7 @@ export type PreparedTeamSearch = {
   /** Local search for a starting record; absent for empty domains. */
   local?: {
     search: ReturnType<typeof createLocalSearch>
+    memberCount: number
     toAssignment: (assign: LocalAssignment) => SearchAssignment
   }
 }
@@ -125,11 +127,9 @@ export async function* runConstructiveTeamSearch(
     constraints
   )
   const seeds = await localSeeds(prepared, {
-    // a resumed search keeps its record; a finished one needs none
-    ms:
-      options.resume?.best || options.resume?.frontier.length === 0
-        ? 0
-        : (options.localSearchMs ?? LOCAL_SEARCH_MS),
+    ms: needsStartingRecord(options.resume)
+      ? (options.localSearchMs ?? LOCAL_SEARCH_MS)
+      : 0,
     signal: options.signal,
   })
   if (options.metrics)
@@ -137,8 +137,52 @@ export async function* runConstructiveTeamSearch(
   yield* searchTeamRegions({ ...prepared.options, ...options, seeds })
 }
 
+/** A resumed search keeps its record, and a finished one needs none. */
+export const needsStartingRecord = (resume?: RegionSearchState) =>
+  !resume || (!resume.best && resume.frontier.length > 0)
+
 /** Starts that must end in the same best value before the search is content. */
 const LOCAL_SEARCH_AGREEMENT = 3
+/** Starts in a row without any team after which the search gives up. */
+const LOCAL_SEARCH_FAILURES = 10
+
+/** The best team over several starts, and whether more starts are worth it. */
+export function createStartRecords<T>() {
+  let best: { team: T; value: LocalScore } | undefined
+  let failures = 0
+  const ends: LocalScore[] = []
+  return {
+    /** Offer a team; true when it is the new best. */
+    record(team: T, value: LocalScore) {
+      if (!better(value, best?.value)) return false
+      best = { team, value }
+      return true
+    },
+    /** A start ran to its end with this value, or found no team. */
+    finish(value: LocalScore | undefined) {
+      if (value) ends.push(value)
+      else failures++
+    },
+    get best() {
+      return best
+    },
+    /** Finished starts that ended in the best value. */
+    get agreement() {
+      return best
+        ? ends.filter((value) => !better(best!.value, value)).length
+        : 0
+    },
+    get finished() {
+      return ends.length + failures
+    },
+    get done() {
+      return (
+        this.agreement >= LOCAL_SEARCH_AGREEMENT ||
+        (!ends.length && failures >= LOCAL_SEARCH_FAILURES)
+      )
+    },
+  }
+}
 
 /** Reproducible uniform numbers in [0, 1) (mulberry32). */
 function seededRandom(seed: number) {
@@ -152,81 +196,98 @@ function seededRandom(seed: number) {
 }
 
 /**
- * Starting records from the local search (descent and kick-and-repair) within
- * a time budget; the region search verifies them before using any.
- *
- * The selected builds are never read: the first start is an empty team, the
- * others are random teams from fixed seeds, so the same inventory and targets
- * give the same starts. It ends once several starts agree on the best value,
- * which is evidence of a good record, not a proof.
+ * One start of the local search: seed 0 is an empty team, the others are
+ * random teams. The selected builds are never read, so the same inventory and
+ * targets give the same starts. Returns the value the start ended in; a start
+ * cut short by `shouldStop` still reports its teams through `onRecord`.
  */
-export async function localSeeds(
-  prepared: PreparedTeamSearch,
+export async function runLocalStart(
+  local: NonNullable<PreparedTeamSearch['local']>,
+  seed: number,
   options: {
-    ms: number
-    signal?: AbortSignal
+    shouldStop: () => boolean
+    onRecord: (team: SearchAssignment, value: LocalScore) => void
     log?: (message: string) => void
-    /** Skip the empty start and use these seeds onwards (for experiments). */
-    firstSeed?: number
   }
-): Promise<SearchAssignment[]> {
-  const local = prepared.local
-  if (!local || options.ms <= 0) return []
-  const deadline = performance.now() + options.ms
+): Promise<LocalScore | undefined> {
   let last = performance.now()
-  let best: { assign: LocalAssignment; value: LocalScore } | undefined
-  let agreement = 0
-  const stop = () => !!options.signal?.aborted || performance.now() > deadline
-  const firstSeed = options.firstSeed ?? 0
-  for (
-    let seed = firstSeed, failures = 0;
-    !stop() && agreement < LOCAL_SEARCH_AGREEMENT && failures < 10;
-    seed++
-  ) {
-    const start =
-      seed === 0
-        ? prepared.evaluator.members.map(() => undefined)
-        : local.search.randomStart(seededRandom(seed))
-    let foundHere = false
-    const result = await local.search.run(start, {
-      shouldStop: stop,
+  const result = await local.search.run(
+    seed === 0
+      ? Array.from({ length: local.memberCount }, () => undefined)
+      : local.search.randomStart(seededRandom(seed)),
+    {
+      shouldStop: options.shouldStop,
       log: options.log,
-      onRecord: (assign, value) => {
-        foundHere = true
-        if (!better(value, best?.value)) return
-        options.log?.(
-          `start ${seed}: record ${value.objective} (deficit ${value.deficit})`
-        )
-        best = { assign, value }
-        agreement = 0
-      },
+      onRecord: (assign, value) =>
+        options.onRecord(local.toAssignment(assign), value),
       yieldNow: async () => {
         const now = performance.now()
         if (now - last > 50) {
           await new Promise<void>((resolve) => setTimeout(resolve, 0))
           last = performance.now()
         }
-        return stop()
+        return options.shouldStop()
+      },
+    }
+  )
+  options.log?.(`start ${seed}: ${result?.value.objective}`)
+  return result?.value
+}
+
+/**
+ * Starting records from the local search (descent and kick-and-repair) within
+ * a time budget; the region search verifies them before using any. It ends
+ * once several starts agree on the best value, which is evidence of a good
+ * record, not a proof.
+ */
+export async function localSeeds(
+  prepared: PreparedTeamSearch,
+  options: { ms: number; signal?: AbortSignal; log?: (message: string) => void }
+): Promise<SearchAssignment[]> {
+  const local = prepared.local
+  if (!local || options.ms <= 0) return []
+  const deadline = performance.now() + options.ms
+  const shouldStop = () =>
+    !!options.signal?.aborted || performance.now() > deadline
+  const records = createStartRecords<SearchAssignment>()
+  for (let seed = 0; !shouldStop() && !records.done; seed++) {
+    const value = await runLocalStart(local, seed, {
+      shouldStop,
+      log: options.log,
+      onRecord: (team, value) => {
+        if (records.record(team, value))
+          options.log?.(
+            `start ${seed}: record ${value.objective} (deficit ${value.deficit})`
+          )
       },
     })
-    if (!foundHere) failures++
-    else if (result && !stop() && !better(best!.value, result.value))
-      agreement++
-    options.log?.(`start ${seed}: ${result?.value.objective}`)
+    if (!shouldStop()) records.finish(value)
   }
-  return best?.value.deficit === 0 ? [local.toAssignment(best.assign)] : []
+  const best = records.best
+  return best?.value.deficit === 0 ? [best.team] : []
 }
 
 /**
  * Build the covering search of a team from a snapshot of the database: domains,
  * dominance, member envelopes, numeric bound, set propagation and ordering.
  */
-export async function prepareConstructiveTeamSearch(
+export const prepareConstructiveTeamSearch = (
+  ...problem: Parameters<typeof prepareTeamStarts>
+): Promise<PreparedTeamSearch> => prepareTeamStarts(...problem).complete()
+
+/**
+ * The part of the preparation that the local search needs. `complete` adds the
+ * rest: the member envelopes it computes can take far longer than everything
+ * here, so threads that only run starts skip it.
+ */
+export function prepareTeamStarts(
   database: ArtCharDatabase,
   teamId: string,
   objective: TeamTargetSpec,
   constraints: { target: TeamTargetSpec; minimum: number }[]
-): Promise<PreparedTeamSearch> {
+): Pick<PreparedTeamSearch, 'evaluator' | 'local'> & {
+  complete: () => Promise<PreparedTeamSearch>
+} {
   const algorithm = 'constructive-regions-v5'
   const good = database.exportGOOD()
   delete good.teamOptimizerCheckpoints
@@ -260,7 +321,7 @@ export async function prepareConstructiveTeamSearch(
           .sort(),
       }))
     )
-    return {
+    const empty: PreparedTeamSearch = {
       evaluator,
       options: {
         variables,
@@ -275,6 +336,7 @@ export async function prepareConstructiveTeamSearch(
         trackCartesian: true,
       },
     }
+    return { evaluator, complete: async () => empty }
   }
   const constrainedMembers = new Set(
     constraints.flatMap(({ target }) =>
@@ -518,6 +580,15 @@ export async function prepareConstructiveTeamSearch(
   const setCaches = evaluator.members.map(
     () => new Map<string, readonly ReadonlySet<string>[] | undefined>()
   )
+  const domainKeys = new WeakMap<ReadonlySet<string>, string>()
+  function domainKey(domain: ReadonlySet<string>): string {
+    let key = domainKeys.get(domain)
+    if (key === undefined) {
+      key = [...domain].sort().join()
+      domainKeys.set(domain, key)
+    }
+    return key
+  }
   function supportedMemberSets(
     memberIndex: number,
     initial: readonly ReadonlySet<string>[]
@@ -532,174 +603,15 @@ export async function prepareConstructiveTeamSearch(
       if (!supported) return undefined
       sets = supported
     }
-    const key = JSON.stringify(sets.map((domain) => [...domain].sort()))
+    const key = sets.map(domainKey).join('|')
     const cache = setCaches[memberIndex]
     if (!cache.has(key)) {
-      if (cache.size >= 8192) cache.clear()
+      if (cache.size >= 65536) cache.clear()
       cache.set(key, supportedArtifactSetDomains(sets, exclusion))
     }
     return cache.get(key)
   }
-  // Member envelopes: exact extremes of each member's relevant inputs over its
-  // builds that obey its set rules and can still meet every constraint.
   const intervals = compileIntervalTargets(compiled.nodes, keyIndex)
-  const statInputs = compiled.keys.flatMap((key, k) =>
-    JSON.parse(key)[1] === 'art' ? [k] : []
-  )
-  const constraintFloors = constraints.map(
-    ({ minimum }) => minimum - BOUND_TOLERANCE * Math.max(1, Math.abs(minimum))
-  )
-  const envelopeLo = boxLo.slice()
-  const envelopeHi = boxHi.slice()
-  evaluator.members.forEach(({ teamCharId }, memberIndex) => {
-    const memberInputs = compiled.keys.flatMap((key, k) =>
-      JSON.parse(key)[0] === teamCharId ? [k] : []
-    )
-    const extremes = memberInputs.flatMap((input) => {
-      const direction = directions[input]
-      if (direction === 0) return []
-      if (direction === 1) return [{ input, sign: 1 as const }]
-      if (direction === -1) return [{ input, sign: -1 as const }]
-      return [
-        { input, sign: 1 as const },
-        { input, sign: -1 as const },
-      ]
-    })
-    if (!extremes.length) return
-    const offset = memberIndex * allArtifactSlotKeys.length
-    const lo = boxLo.slice()
-    const hi = boxHi.slice()
-    const results = memberEnvelope({
-      slots: allArtifactSlotKeys.map((_, slot) =>
-        variables[offset + slot].candidates.slice(0, keptCounts[offset + slot])
-      ),
-      vector: (slot, id) => dense[offset + slot].get(id)!,
-      set: setFor,
-      supportedSets: (sets) => supportedMemberSets(memberIndex, sets),
-      constraintsPossible: (memberLo, memberHi) => {
-        for (const k of memberInputs) {
-          lo[k] = memberLo[k]
-          hi[k] = memberHi[k]
-        }
-        const out = intervals(lo, hi)
-        // NaN compares false and keeps the build
-        return constraintFloors.every((floor, c) => !(out[2 * c + 3] < floor))
-      },
-      countedSet: (input) => {
-        const [, kind, key] = JSON.parse(compiled.keys[input])
-        return kind === 'artSet' ? key : undefined
-      },
-      extremes,
-      inputCount: compiled.keys.length,
-    })
-    for (const { input, sign, value } of results)
-      if (sign === 1) envelopeHi[input] = Math.min(envelopeHi[input], value)
-      else envelopeLo[input] = Math.max(envelopeLo[input], value)
-  })
-  const bound = createRegionBound({
-    intervals,
-    inputCount: compiled.keys.length,
-    contribution: (i, id) => {
-      const vector = dense[i].get(id)
-      if (!vector) throw new Error('Missing candidate contribution')
-      return vector
-    },
-    minima: constraints.map(({ minimum }) => minimum),
-    envelope: { lo: envelopeLo, hi: envelopeHi },
-    // stats are linearized; set counts stay intervals (their bonuses jump)
-    affine: compileAffineTargets(compiled.nodes, keyIndex, new Set(statInputs)),
-    linearized: statInputs,
-  })
-  // Branch where the bound discriminates most: the variable whose candidates'
-  // objective bounds spread widest, so the rest of its domain tightens soonest.
-  function selectVariable(
-    domains: readonly (readonly string[])[],
-    offered: readonly number[]
-  ) {
-    let best = offered[0]
-    let bestSpread = Number.NEGATIVE_INFINITY
-    for (const i of offered) {
-      let high = Number.NEGATIVE_INFINITY
-      let low = Number.POSITIVE_INFINITY
-      for (const value of bound.upperBounds(domains, i).values()) {
-        if (value > high) high = value
-        if (value < low) low = value
-      }
-      const spread = high - low
-      if (spread > bestSpread) {
-        best = i
-        bestSpread = spread
-      }
-    }
-    return best
-  }
-  // Best-first: the candidate with the highest objective bound; ties keep the
-  // static order, which ranks candidates at a reference point from the domains.
-  function selectCandidate(domains: readonly (readonly string[])[], i: number) {
-    const bounds = bound.upperBounds(domains, i)
-    let best: string | undefined
-    let bestBound = Number.NEGATIVE_INFINITY
-    for (const id of domains[i]) {
-      const value = bounds.get(id)!
-      const score = Number.isNaN(value) ? Number.POSITIVE_INFINITY : value
-      if (best === undefined || score > bestBound) {
-        best = id
-        bestBound = score
-      }
-    }
-    if (best === undefined)
-      throw new Error('Cannot select from an empty domain')
-    return best
-  }
-  function setsPossible(domains: readonly (readonly string[])[]): boolean {
-    return evaluator.members.every(({ teamCharId }, memberIndex) => {
-      const sets = allArtifactSlotKeys.map((_, slot) => {
-        const domain = domains[memberIndex * allArtifactSlotKeys.length + slot]
-        return new Set(domain.map(setFor))
-      })
-      const exclusion = evaluator.setExclusions[teamCharId]
-      return areArtifactSetDomainsPossible(sets, exclusion)
-    })
-  }
-  function propagateSets(domains: readonly (readonly string[])[]) {
-    const result = [...domains]
-    for (const memberIndex of evaluator.members.keys()) {
-      const offset = memberIndex * allArtifactSlotKeys.length
-      const supported = supportedMemberSets(
-        memberIndex,
-        allArtifactSlotKeys.map(
-          (_, slot) => new Set(domains[offset + slot].map(setFor))
-        )
-      )
-      if (!supported) return undefined
-      for (let slot = 0; slot < allArtifactSlotKeys.length; slot++)
-        result[offset + slot] = domains[offset + slot].filter((id) =>
-          supported[slot].has(setFor(id))
-        )
-    }
-    return result
-  }
-  if (!globalThis.crypto?.subtle)
-    throw new Error('Web Crypto is required to identify the search input')
-  const identity = JSON.stringify({
-    algorithm,
-    compiled: { keys: compiled.keys, source: compiled.source },
-    constraints,
-    exclusions: evaluator.setExclusions,
-    contributions,
-    weaponIds: snapshot.teams
-      .get(teamId)!
-      .loadoutData.map((loadout) =>
-        loadout ? snapshot.teams.getLoadoutWeaponId(loadout) : undefined
-      ),
-  })
-  const hash = await globalThis.crypto.subtle.digest(
-    'SHA-256',
-    new TextEncoder().encode(identity)
-  )
-  const context = Array.from(new Uint8Array(hash))
-    .map((byte) => byte.toString(16).padStart(2, '0'))
-    .join('')
   const memberCount = evaluator.members.length
   const pools = evaluator.members.map((_, mi) =>
     allArtifactSlotKeys.map((_, slot) => {
@@ -770,6 +682,7 @@ export async function prepareConstructiveTeamSearch(
             : '',
       },
     }),
+    memberCount,
     toAssignment: (assign: LocalAssignment): SearchAssignment => {
       if (assign.length !== memberCount) throw new Error('Wrong team size')
       const result: SearchAssignment = Object.create(null)
@@ -779,23 +692,198 @@ export async function prepareConstructiveTeamSearch(
       return result
     },
   }
-  return {
-    evaluator,
-    bound,
-    local,
-    options: {
-      variables,
-      context,
-      setsPossible,
-      propagateAllDifferent: true,
-      propagateSets,
-      propagateBound: bound.propagate,
-      adaptiveVariableOrdering: true,
-      selectVariable,
-      selectCandidate,
-      trackCartesian: true,
-      initialFrontier,
-      verify: (assignment) => evaluator.evaluate(assignment),
-    },
+  return { evaluator, local, complete }
+
+  async function complete(): Promise<PreparedTeamSearch> {
+    // Member envelopes: exact extremes of each member's relevant inputs over its
+    // builds that obey its set rules and can still meet every constraint.
+    const statInputs = compiled.keys.flatMap((key, k) =>
+      JSON.parse(key)[1] === 'art' ? [k] : []
+    )
+    const constraintFloors = constraints.map(
+      ({ minimum }) =>
+        minimum - BOUND_TOLERANCE * Math.max(1, Math.abs(minimum))
+    )
+    const envelopeLo = boxLo.slice()
+    const envelopeHi = boxHi.slice()
+    evaluator.members.forEach(({ teamCharId }, memberIndex) => {
+      const memberInputs = compiled.keys.flatMap((key, k) =>
+        JSON.parse(key)[0] === teamCharId ? [k] : []
+      )
+      const extremes = memberInputs.flatMap((input) => {
+        const direction = directions[input]
+        if (direction === 0) return []
+        if (direction === 1) return [{ input, sign: 1 as const }]
+        if (direction === -1) return [{ input, sign: -1 as const }]
+        return [
+          { input, sign: 1 as const },
+          { input, sign: -1 as const },
+        ]
+      })
+      if (!extremes.length) return
+      const offset = memberIndex * allArtifactSlotKeys.length
+      const lo = boxLo.slice()
+      const hi = boxHi.slice()
+      const results = memberEnvelope({
+        slots: allArtifactSlotKeys.map((_, slot) =>
+          variables[offset + slot].candidates.slice(
+            0,
+            keptCounts[offset + slot]
+          )
+        ),
+        vector: (slot, id) => dense[offset + slot].get(id)!,
+        set: setFor,
+        supportedSets: (sets) => supportedMemberSets(memberIndex, sets),
+        constraintsPossible: (memberLo, memberHi) => {
+          for (const k of memberInputs) {
+            lo[k] = memberLo[k]
+            hi[k] = memberHi[k]
+          }
+          const out = intervals(lo, hi)
+          // NaN compares false and keeps the build
+          return constraintFloors.every((floor, c) => !(out[2 * c + 3] < floor))
+        },
+        countedSet: (input) => {
+          const [, kind, key] = JSON.parse(compiled.keys[input])
+          return kind === 'artSet' ? key : undefined
+        },
+        extremes,
+        inputCount: compiled.keys.length,
+      })
+      for (const { input, sign, value } of results)
+        if (sign === 1) envelopeHi[input] = Math.min(envelopeHi[input], value)
+        else envelopeLo[input] = Math.max(envelopeLo[input], value)
+    })
+    const bound = createRegionBound({
+      intervals,
+      inputCount: compiled.keys.length,
+      contribution: (i, id) => {
+        const vector = dense[i].get(id)
+        if (!vector) throw new Error('Missing candidate contribution')
+        return vector
+      },
+      minima: constraints.map(({ minimum }) => minimum),
+      envelope: { lo: envelopeLo, hi: envelopeHi },
+      // stats are linearized; set counts stay intervals (their bonuses jump)
+      affine: compileAffineTargets(
+        compiled.nodes,
+        keyIndex,
+        new Set(statInputs)
+      ),
+      linearized: statInputs,
+    })
+    // Branch where the bound discriminates most: the variable whose candidates'
+    // objective bounds spread widest, so the rest of its domain tightens soonest.
+    function selectVariable(
+      domains: readonly (readonly string[])[],
+      offered: readonly number[]
+    ) {
+      let best = offered[0]
+      let bestSpread = Number.NEGATIVE_INFINITY
+      for (const i of offered) {
+        let high = Number.NEGATIVE_INFINITY
+        let low = Number.POSITIVE_INFINITY
+        for (const value of bound.upperBounds(domains, i).values()) {
+          if (value > high) high = value
+          if (value < low) low = value
+        }
+        const spread = high - low
+        if (spread > bestSpread) {
+          best = i
+          bestSpread = spread
+        }
+      }
+      return best
+    }
+    // Best-first: the candidate with the highest objective bound; ties keep the
+    // static order, which ranks candidates at a reference point from the domains.
+    function selectCandidate(
+      domains: readonly (readonly string[])[],
+      i: number
+    ) {
+      const bounds = bound.upperBounds(domains, i)
+      let best: string | undefined
+      let bestBound = Number.NEGATIVE_INFINITY
+      for (const id of domains[i]) {
+        const value = bounds.get(id)!
+        const score = Number.isNaN(value) ? Number.POSITIVE_INFINITY : value
+        if (best === undefined || score > bestBound) {
+          best = id
+          bestBound = score
+        }
+      }
+      if (best === undefined)
+        throw new Error('Cannot select from an empty domain')
+      return best
+    }
+    function setsPossible(domains: readonly (readonly string[])[]): boolean {
+      return evaluator.members.every(({ teamCharId }, memberIndex) => {
+        const sets = allArtifactSlotKeys.map((_, slot) => {
+          const domain =
+            domains[memberIndex * allArtifactSlotKeys.length + slot]
+          return new Set(domain.map(setFor))
+        })
+        const exclusion = evaluator.setExclusions[teamCharId]
+        return areArtifactSetDomainsPossible(sets, exclusion)
+      })
+    }
+    function propagateSets(domains: readonly (readonly string[])[]) {
+      const result = [...domains]
+      for (const memberIndex of evaluator.members.keys()) {
+        const offset = memberIndex * allArtifactSlotKeys.length
+        const supported = supportedMemberSets(
+          memberIndex,
+          allArtifactSlotKeys.map(
+            (_, slot) => new Set(domains[offset + slot].map(setFor))
+          )
+        )
+        if (!supported) return undefined
+        for (let slot = 0; slot < allArtifactSlotKeys.length; slot++)
+          result[offset + slot] = domains[offset + slot].filter((id) =>
+            supported[slot].has(setFor(id))
+          )
+      }
+      return result
+    }
+    if (!globalThis.crypto?.subtle)
+      throw new Error('Web Crypto is required to identify the search input')
+    const identity = JSON.stringify({
+      algorithm,
+      compiled: { keys: compiled.keys, source: compiled.source },
+      constraints,
+      exclusions: evaluator.setExclusions,
+      contributions,
+      weaponIds: snapshot.teams
+        .get(teamId)!
+        .loadoutData.map((loadout) =>
+          loadout ? snapshot.teams.getLoadoutWeaponId(loadout) : undefined
+        ),
+    })
+    const hash = await globalThis.crypto.subtle.digest(
+      'SHA-256',
+      new TextEncoder().encode(identity)
+    )
+    const context = Array.from(new Uint8Array(hash))
+      .map((byte) => byte.toString(16).padStart(2, '0'))
+      .join('')
+    return {
+      evaluator,
+      bound,
+      local,
+      options: {
+        variables,
+        context,
+        setsPossible,
+        propagateAllDifferent: true,
+        propagateSets,
+        propagateBound: bound.propagate,
+        adaptiveVariableOrdering: true,
+        selectVariable,
+        selectCandidate,
+        trackCartesian: true,
+        initialFrontier,
+        verify: (assignment) => evaluator.evaluate(assignment),
+      },
+    }
   }
 }

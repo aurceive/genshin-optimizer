@@ -22,6 +22,10 @@ export async function* runPersistedConstructiveTeamSearch(
     resumeId?: string
     metrics?: RegionSearchMetrics
     onVerified?: RegionSearchOptions['onVerified']
+    /** Runs the search, e.g. in workers; by default on this thread. */
+    search?: (
+      ...args: Parameters<typeof runConstructiveTeamSearch>
+    ) => AsyncIterable<RegionSearchEvent>
   }
 ): AsyncGenerator<RegionSearchEvent & { runId: string }> {
   const saved = options.resumeId
@@ -84,16 +88,11 @@ export async function* runPersistedConstructiveTeamSearch(
   }
 
   try {
-    for await (const event of runConstructiveTeamSearch(
-      database,
-      teamId,
-      objective,
-      constraints,
-      {
-        ...options,
-        resume: previous?.state,
-      }
-    )) {
+    const { search = runConstructiveTeamSearch, ...searchOptions } = options
+    for await (const event of search(database, teamId, objective, constraints, {
+      ...searchOptions,
+      resume: previous?.state,
+    })) {
       last = event.state
       if (event.kind === 'finished' && !event.reason)
         throw new Error('Finished search did not report a reason')

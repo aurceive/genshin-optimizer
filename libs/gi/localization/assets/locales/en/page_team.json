@@ -124,6 +124,9 @@
     "teamTargetLabel": "Team",
     "exportProblem": "Export problem",
     "preparing": "Preparing the search…",
+    "starts_one": "Looking for a strong team from independent starts: {{count}} finished, {{agreement}} of them agree on the best.",
+    "starts_other": "Looking for a strong team from independent starts: {{count}} finished, {{agreement}} of them agree on the best.",
+    "startsBest": "Best so far: {{value}}.",
     "noRun": "No search yet. Choose an objective and start.",
     "teamTargets": {
       "title": "Team targets",

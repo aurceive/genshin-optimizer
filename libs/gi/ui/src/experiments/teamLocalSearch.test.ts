@@ -352,6 +352,7 @@ describe('team local search', () => {
         },
         local: {
           search,
+          memberCount: m.pools.length,
           toAssignment: (assign: LocalAssignment) =>
             Object.fromEntries(assign.map((ids, mi) => [`t${mi}`, ids])),
         },

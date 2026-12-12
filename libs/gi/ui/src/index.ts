@@ -25,6 +25,8 @@ export type {
   RegionSearchMetrics,
 } from './experiments/teamRegionSearch'
 export { createRegionSearchMetrics } from './experiments/teamRegionSearch'
+export type { TeamSearchStarts } from './experiments/teamSearchParallel'
+export { runTeamSearchInWorkers } from './experiments/teamSearchParallel'
 export type { SearchAddress, SearchRegion } from './experiments/teamSearchSpace'
 export {
   createSearchSpace,

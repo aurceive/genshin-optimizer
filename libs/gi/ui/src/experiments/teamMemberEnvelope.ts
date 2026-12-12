@@ -41,6 +41,10 @@ export function memberEnvelope(options: {
   const { slots, vector, set, supportedSets, constraintsPossible, inputCount } =
     options
   const slotSets = slots.map((ids) => new Set(ids.map(set)))
+  // one object per set, so callers can cache by identity
+  const single = new Map(
+    slotSets.flatMap((sets) => [...sets].map((key) => [key, new Set([key])]))
+  )
   const possible = (sets: readonly ReadonlySet<string>[]) => {
     const supported = supportedSets(sets)
     return !!supported && supported.every((options) => options.size > 0)
@@ -146,7 +150,7 @@ export function memberEnvelope(options: {
         const values = vector(s, id)
         for (let k = 0; k < inputCount; k++)
           sums[s + 1][k] = sums[s][k] + values[k]
-        chosen[s] = new Set([key])
+        chosen[s] = single.get(key)!
         search(s + 1, gain + step)
       }
       chosen[s] = slotSets[s]
