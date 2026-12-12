@@ -1,33 +1,44 @@
+import type { CharacterKey } from '@genshin-optimizer/gi/consts'
 import type { LoadoutDatum } from '@genshin-optimizer/gi/db'
-import { useDatabase, useDBMeta, useTeam } from '@genshin-optimizer/gi/db-ui'
-import type { dataContextObj, TeamData } from '@genshin-optimizer/gi/ui'
-import { DataContext, getTeamDataCalc } from '@genshin-optimizer/gi/ui'
-import { Grid } from '@mui/material'
+import type { TeamCharacterContextObj } from '@genshin-optimizer/gi/db-ui'
+import {
+  CharacterContext,
+  TeamCharacterContext,
+  useCharacter,
+  useTeam,
+  useTeamChar,
+} from '@genshin-optimizer/gi/db-ui'
+import type { dataContextObj } from '@genshin-optimizer/gi/ui'
+import {
+  DataContext,
+  FormulaDataWrapper,
+  useTeamDataNoContext,
+} from '@genshin-optimizer/gi/ui'
+import { Box, Grid } from '@mui/material'
 import { useMemo } from 'react'
+import { CustomMultiTargetButton } from '../CharacterDisplay/CustomMultiTarget/CustomMultiTargetButton'
+import ArtifactSetConfig from '../CharacterDisplay/Tabs/TabOptimize/Components/ArtifactSetConfig'
 import { OptCharacterCard } from '../CharacterDisplay/Tabs/TabOptimize/Components/OptCharacterCard'
 
-/** Compact view of the members' current builds, as in the single optimizer. */
-export default function CurrentTeamCard({ teamId }: { teamId: string }) {
-  const database = useDatabase()
-  const { gender } = useDBMeta()
+/**
+ * Compact view of the members' current builds, as in the single optimizer,
+ * with the member settings that the team search uses.
+ */
+export default function CurrentTeamCard({
+  teamId,
+  disabled,
+}: {
+  teamId: string
+  disabled: boolean
+}) {
   const team = useTeam(teamId)
-  const teamData = useMemo(() => {
-    const result: TeamData = {}
-    for (const loadout of team?.loadoutData ?? []) {
-      if (!loadout) continue
-      const key = database.teamChars.get(loadout.teamCharId)?.key
-      const data =
-        key &&
-        getTeamDataCalc(database, teamId, gender, loadout.teamCharId)?.[key]
-      if (key && data) result[key] = data
-    }
-    return result
-  }, [database, gender, team, teamId])
   return (
     <Grid container columns={{ xs: 1, sm: 2, lg: 4 }} spacing={1}>
       {(team?.loadoutData ?? []).map((loadout, index) => (
         <Grid item xs={1} key={loadout?.teamCharId ?? index}>
-          {loadout && <MemberCard loadout={loadout} teamData={teamData} />}
+          {loadout && (
+            <MemberCard teamId={teamId} loadout={loadout} disabled={disabled} />
+          )}
         </Grid>
       ))}
     </Grid>
@@ -35,23 +46,56 @@ export default function CurrentTeamCard({ teamId }: { teamId: string }) {
 }
 
 function MemberCard({
+  teamId,
   loadout,
-  teamData,
+  disabled,
 }: {
+  teamId: string
   loadout: LoadoutDatum
-  teamData: TeamData
+  disabled: boolean
 }) {
-  const database = useDatabase()
-  const characterKey = database.teamChars.get(loadout.teamCharId)?.key
-  const data = characterKey ? teamData[characterKey]?.target : undefined
-  const context: dataContextObj | undefined = useMemo(
-    () => (data ? { data, teamData, compareData: undefined } : undefined),
+  const { teamCharId } = loadout
+  const team = useTeam(teamId)
+  const teamChar = useTeamChar(teamCharId)
+  const character = useCharacter(teamChar?.key as CharacterKey)
+  const teamData = useTeamDataNoContext(teamId, teamCharId)
+  const data = teamChar && teamData?.[teamChar.key]?.target
+  // The editors are those of the character's own tab, so they need the same
+  // contexts here.
+  const dataContext: dataContextObj | undefined = useMemo(
+    () =>
+      data && teamData ? { data, teamData, compareData: undefined } : undefined,
     [data, teamData]
   )
-  if (!context || !characterKey) return null
+  const teamCharacterContext: TeamCharacterContextObj | undefined = useMemo(
+    () =>
+      team && teamChar
+        ? { teamId, team, teamCharId, teamChar, loadoutDatum: loadout }
+        : undefined,
+    [teamId, team, teamCharId, teamChar, loadout]
+  )
+  const characterContext = useMemo(
+    () => character && { character },
+    [character]
+  )
+  if (!dataContext || !teamCharacterContext || !characterContext) return null
   return (
-    <DataContext.Provider value={context}>
-      <OptCharacterCard characterKey={characterKey} />
-    </DataContext.Provider>
+    <CharacterContext.Provider value={characterContext}>
+      <TeamCharacterContext.Provider value={teamCharacterContext}>
+        <DataContext.Provider value={dataContext}>
+          <FormulaDataWrapper>
+            <Box display="flex" flexDirection="column" gap={1}>
+              <OptCharacterCard
+                characterKey={teamCharacterContext.teamChar.key}
+              />
+              <CustomMultiTargetButton
+                buttonProps={{ disabled, fullWidth: true }}
+              />
+              <ArtifactSetConfig disabled={disabled} />
+            </Box>
+          </FormulaDataWrapper>
+        </DataContext.Provider>
+      </TeamCharacterContext.Provider>
+    </CharacterContext.Provider>
   )
 }

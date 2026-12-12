@@ -1,4 +1,7 @@
-import { useDataManagerEntries } from '@genshin-optimizer/common/database-ui'
+import {
+  useDataManagerEntries,
+  useDataManagerValues,
+} from '@genshin-optimizer/common/database-ui'
 import { CardThemed } from '@genshin-optimizer/common/ui'
 import { allArtifactSlotKeys } from '@genshin-optimizer/gi/consts'
 import type { TeamRegionCheckpoint } from '@genshin-optimizer/gi/db'
@@ -59,6 +62,8 @@ export default function ConstructiveTeamOptimizer({
   const database = useDatabase()
   const team = useTeam(teamId)
   const { t } = useTranslation('page_team')
+  // The team object does not change when a member's targets are edited.
+  const teamChars = useDataManagerValues(database.teamChars)
   const options = useMemo(() => {
     const memberOptions = (team?.loadoutData ?? []).flatMap((loadout) => {
       const member = loadout && database.teamChars.get(loadout.teamCharId)
@@ -89,7 +94,7 @@ export default function ConstructiveTeamOptimizer({
       (item, index, items) =>
         items.findIndex((other) => other.value === item.value) === index
     )
-  }, [database, t, team])
+  }, [database, t, team, teamChars])
   const [objective, setObjective] = useState('')
   const [constraints, setConstraints] = useState<ConstraintRow[]>([])
   const [budget, setBudget] = useState('2000')
@@ -230,6 +235,9 @@ export default function ConstructiveTeamOptimizer({
     }
   }
 
+  // A target may have been renamed or deleted since it was selected.
+  const existing = (value: string) =>
+    options.some((item) => item.value === value) ? value : ''
   const label = (target: TeamTargetSpec) =>
     options.find((item) => item.value === JSON.stringify(target))?.label ??
     ('expression' in target ? target.expression : target.customTarget)
@@ -239,7 +247,7 @@ export default function ConstructiveTeamOptimizer({
       <Alert severity="warning">{t('constructiveTeamOptimizer.notice')}</Alert>
 
       {/* Top: current builds and settings */}
-      <CurrentTeamCard teamId={teamId} />
+      <CurrentTeamCard teamId={teamId} disabled={running} />
       <Grid container spacing={1}>
         <Grid item xs={12} md={6}>
           <TeamTargetsCard teamId={teamId} disabled={running} />
@@ -259,7 +267,7 @@ export default function ConstructiveTeamOptimizer({
                 select
                 size="small"
                 label={t('teamOptimizer.objective')}
-                value={objective}
+                value={existing(objective)}
                 onChange={(e) => setObjective(e.target.value)}
                 disabled={running}
               >
@@ -279,7 +287,7 @@ export default function ConstructiveTeamOptimizer({
                     select
                     size="small"
                     label={t('constructiveTeamOptimizer.constraint')}
-                    value={row.value}
+                    value={existing(row.value)}
                     disabled={running}
                     sx={{ flexGrow: 1 }}
                     onChange={(e) =>
@@ -552,6 +560,7 @@ function ResultCardBase({
 }) {
   const database = useDatabase()
   const team = useTeam(teamId)
+  const teamChars = useDataManagerValues(database.teamChars)
   const { t } = useTranslation('page_team')
   const current = useMemo(() => {
     if (!objective) return undefined
@@ -560,7 +569,7 @@ function ResultCardBase({
     } catch {
       return undefined
     }
-  }, [database, objective, team, teamId])
+  }, [database, objective, team, teamChars, teamId])
   const currentIds = useMemo(
     () =>
       Object.fromEntries(

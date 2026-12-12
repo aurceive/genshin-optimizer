@@ -1,3 +1,4 @@
+import { useDataManagerValues } from '@genshin-optimizer/common/database-ui'
 import { CardThemed } from '@genshin-optimizer/common/ui'
 import type { TeamMultiTarget } from '@genshin-optimizer/gi/db'
 import { useDatabase, useTeam } from '@genshin-optimizer/gi/db-ui'
@@ -45,10 +46,12 @@ export default function TeamTargetsCard({
   const database = useDatabase()
   const team = useTeam(teamId)
   const { t } = useTranslation('page_team')
+  // The team object does not change when a member's targets are edited.
+  const teamChars = useDataManagerValues(database.teamChars)
   const targets = team?.teamTargets ?? []
   const members = useMemo(
     () => (team ? teamMemberTargets(database, teamId) : []),
-    [database, team, teamId]
+    [database, team, teamChars, teamId]
   )
   const save = (next: TeamMultiTarget[]) =>
     database.teams.set(teamId, { teamTargets: next })
@@ -123,6 +126,7 @@ function TeamTargetRow({
 }) {
   const database = useDatabase()
   const team = useTeam(teamId)
+  const teamChars = useDataManagerValues(database.teamChars)
   const { t } = useTranslation('page_team')
   const status = useMemo(() => {
     try {
@@ -135,8 +139,8 @@ function TeamTargetRow({
     } catch (error) {
       return { error: error instanceof Error ? error.message : String(error) }
     }
-    // the team object changes whenever builds or targets of the team change
-  }, [database, target.expression, team, teamId])
+    // the value depends on the builds and targets of every member
+  }, [database, target.expression, team, teamChars, teamId])
   const insert = (text: string) =>
     onChange({
       ...target,
