@@ -1,0 +1,517 @@
+import { useDataManagerValues } from '@genshin-optimizer/common/database-ui'
+import { CardThemed, ModalWrapper, SqBadge } from '@genshin-optimizer/common/ui'
+import { notEmpty } from '@genshin-optimizer/common/util'
+import { allArtifactSlotKeys } from '@genshin-optimizer/gi/consts'
+import type { LoadoutDatum } from '@genshin-optimizer/gi/db'
+import { useDatabase, useDBMeta, useTeam } from '@genshin-optimizer/gi/db-ui'
+import {
+  ArtifactCardPico,
+  ArtifactSetBadges,
+  CharacterName,
+  DataContext,
+  evaluateCurrentTeamTarget,
+  FieldDisplayList,
+  FormulaDataWrapper,
+  getTeamDataCalc,
+  LocationName,
+  NodeFieldDisplay,
+} from '@genshin-optimizer/gi/ui'
+import CheckroomIcon from '@mui/icons-material/Checkroom'
+import SaveIcon from '@mui/icons-material/Save'
+import {
+  Alert,
+  Box,
+  Button,
+  CardContent,
+  Checkbox,
+  Divider,
+  FormControlLabel,
+  Grid,
+  TextField,
+  Typography,
+} from '@mui/material'
+import { memo, type ReactNode, useMemo, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import {
+  equipChanges,
+  equipTeam,
+  hasAllArtifacts,
+  saveTeamBuilds,
+  type TeamAssignment,
+} from './applyResult'
+import { formatValue } from './format'
+import TargetLabel from './TargetLabel'
+import { type TeamSearchConfig, targetRef } from './targets'
+
+type Best = {
+  assignment: TeamAssignment
+  evaluation: { objective: number; constraints: number[] }
+}
+
+type ResultProps = {
+  teamId: string
+  best: Best
+  config: TeamSearchConfig
+  proven: boolean
+}
+
+/** Every progress event is a new object, so compare the contents. */
+export default memo(
+  ResultCard,
+  (before, after) => JSON.stringify(before) === JSON.stringify(after)
+)
+
+function ResultCard({ teamId, best, config, proven }: ResultProps) {
+  const { t } = useTranslation('page_team')
+  const database = useDatabase()
+  const team = useTeam(teamId)!
+  const teamChars = useDataManagerValues(database.teamChars)
+  const arts = useDataManagerValues(database.arts)
+  const [dialog, setDialog] = useState<'save' | 'equip'>()
+  const [done, setDone] = useState('')
+  const current = useMemo(() => {
+    try {
+      return evaluateCurrentTeamTarget(database, teamId, config.objective)
+    } catch {
+      return undefined
+    }
+  }, [database, config, team, teamChars, arts, teamId])
+  const delta =
+    current !== undefined && current !== 0
+      ? best.evaluation.objective / current - 1
+      : undefined
+  const complete = useMemo(
+    () => hasAllArtifacts(database, best.assignment),
+    [database, best, arts]
+  )
+  const label = (spec: TeamSearchConfig['objective']): ReactNode => {
+    const ref = targetRef(database, teamId, spec)
+    if (ref) return <TargetLabel target={ref} />
+    return 'expression' in spec ? spec.expression : spec.customTarget
+  }
+  const objectiveRef = targetRef(database, teamId, config.objective)
+  const buildName = `${
+    objectiveRef
+      ? 'teamTarget' in objectiveRef
+        ? objectiveRef.teamTarget
+        : objectiveRef.target
+      : team.name
+  } ${new Date().toLocaleDateString()}`
+
+  return (
+    <CardThemed bgt="light">
+      <CardContent sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+        <Box display="flex" gap={1} alignItems="center" flexWrap="wrap">
+          <Typography variant="h6">
+            {proven
+              ? t('teamOptimizer.result.best')
+              : t('teamOptimizer.result.bestFound')}
+          </Typography>
+          <SqBadge color={proven ? 'success' : 'warning'}>
+            {proven
+              ? t('teamOptimizer.result.proven')
+              : t('teamOptimizer.result.notProven')}
+          </SqBadge>
+          <Box flexGrow={1} />
+          <Button
+            color="info"
+            startIcon={<SaveIcon />}
+            disabled={!complete}
+            onClick={() => setDialog('save')}
+          >
+            {t('teamOptimizer.result.save')}
+          </Button>
+          <Button
+            color="success"
+            startIcon={<CheckroomIcon />}
+            disabled={!complete}
+            onClick={() => setDialog('equip')}
+          >
+            {t('teamOptimizer.result.equip')}
+          </Button>
+        </Box>
+        <Box display="flex" gap={1} alignItems="baseline" flexWrap="wrap">
+          <Typography>{label(config.objective)}</Typography>
+          <Typography variant="h5">
+            <strong>{formatValue(best.evaluation.objective)}</strong>
+          </Typography>
+          {delta !== undefined && (
+            <SqBadge color={delta >= 0 ? 'success' : 'error'}>
+              {delta >= 0 ? '+' : ''}
+              {(delta * 100).toFixed(2)}%
+            </SqBadge>
+          )}
+          {current !== undefined && (
+            <Typography color="text.secondary">
+              {t('teamOptimizer.result.current', {
+                value: formatValue(current),
+              })}
+            </Typography>
+          )}
+        </Box>
+        {config.constraints.map(({ target, minimum }, i) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: constraints are positional
+          <Typography key={i} variant="body2">
+            {label(target)}:{' '}
+            <strong>{formatValue(best.evaluation.constraints[i])}</strong> (≥{' '}
+            {formatValue(minimum)})
+          </Typography>
+        ))}
+        {!complete && (
+          <Alert severity="error">
+            {t('teamOptimizer.result.missingArtifacts')}
+          </Alert>
+        )}
+        {done && (
+          <Alert severity="success" onClose={() => setDone('')}>
+            {done}
+          </Alert>
+        )}
+      </CardContent>
+      <Divider />
+      <CardContent>
+        <FormulaDataWrapper>
+          <Grid container columns={{ xs: 1, sm: 2, lg: 4 }} spacing={1}>
+            {team.loadoutData.map(
+              (loadout) =>
+                loadout &&
+                best.assignment[loadout.teamCharId] && (
+                  <Grid item xs={1} key={loadout.teamCharId}>
+                    <MemberResult
+                      teamId={teamId}
+                      loadout={loadout}
+                      assignment={best.assignment}
+                    />
+                  </Grid>
+                )
+            )}
+          </Grid>
+        </FormulaDataWrapper>
+      </CardContent>
+      {dialog === 'save' && (
+        <SaveDialog
+          defaultName={buildName}
+          onClose={() => setDialog(undefined)}
+          onSave={(name, select) => {
+            saveTeamBuilds(database, teamId, best.assignment, name, select)
+            setDone(t('teamOptimizer.result.saved', { name }))
+          }}
+        />
+      )}
+      {dialog === 'equip' && (
+        <EquipDialog
+          teamId={teamId}
+          assignment={best.assignment}
+          onClose={() => setDialog(undefined)}
+          onEquip={(select, keep) => {
+            if (keep) saveCurrentBuilds()
+            equipTeam(database, teamId, best.assignment, select)
+            setDone(t('teamOptimizer.result.equipped'))
+          }}
+        />
+      )}
+    </CardThemed>
+  )
+
+  /** Keeps what the members wear now as builds, before it is replaced. */
+  function saveCurrentBuilds() {
+    for (const loadout of team.loadoutData) {
+      const teamChar = loadout && database.teamChars.get(loadout.teamCharId)
+      const character = teamChar && database.chars.get(teamChar.key)
+      if (!loadout || !teamChar || !character) continue
+      database.builds.new({
+        characterKey: teamChar.key,
+        name: t('teamOptimizer.result.previousName', {
+          date: new Date().toLocaleDateString(),
+        }),
+        artifactIds: { ...character.equippedArtifacts },
+        weaponId: character.equippedWeapon,
+        srcTeamCharId: loadout.teamCharId,
+      })
+    }
+  }
+}
+
+/** One member's new build against the one the team uses now. */
+function MemberResult({
+  teamId,
+  loadout,
+  assignment,
+}: {
+  teamId: string
+  loadout: LoadoutDatum
+  assignment: TeamAssignment
+}) {
+  const { t } = useTranslation('page_team')
+  const database = useDatabase()
+  const { gender } = useDBMeta()
+  const arts = useDataManagerValues(database.arts)
+  const { teamCharId } = loadout
+  const ids = assignment[teamCharId]
+  const teamChar = database.teamChars.get(teamCharId)!
+  const characterKey = teamChar.key
+  const currentIds = database.teams.getLoadoutArtifactIds(loadout)
+  const artifacts = useMemo(
+    () => ids.map((id) => database.arts.get(id)),
+    [database, ids, arts]
+  )
+  const data = useMemberData(teamId, teamCharId, assignment)
+
+  const added = allArtifactSlotKeys.filter(
+    (slot, i) => currentIds[slot] !== ids[i]
+  ).length
+  const equippedOn = [
+    ...new Set(
+      artifacts.map((art) => art?.location || undefined).filter(notEmpty)
+    ),
+  ].filter(
+    (location) =>
+      database.chars.LocationToCharacterKey(location) !== characterKey
+  )
+
+  return (
+    <CardThemed sx={{ height: '100%' }}>
+      <CardContent sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+        <Typography sx={{ fontWeight: 'bold' }}>
+          <CharacterName characterKey={characterKey} gender={gender} />
+        </Typography>
+        <Grid container columns={5} spacing={0.5}>
+          {allArtifactSlotKeys.map((slot, i) => (
+            <Grid
+              item
+              xs={1}
+              key={slot}
+              sx={{ opacity: currentIds[slot] === ids[i] ? 0.4 : 1 }}
+            >
+              <ArtifactCardPico artifactObj={artifacts[i]} slotKey={slot} />
+            </Grid>
+          ))}
+        </Grid>
+        <Typography variant="body2" color="text.secondary">
+          {t('teamOptimizer.result.changed', { count: added })}
+        </Typography>
+        {!!equippedOn.length && (
+          <Box display="flex" gap={1} alignItems="center" flexWrap="wrap">
+            <Typography variant="body2">
+              {t('teamOptimizer.result.equippedOn')}
+            </Typography>
+            {equippedOn.map((location) => (
+              <LocationName key={location} location={location} />
+            ))}
+          </Box>
+        )}
+        <Box display="flex" flexDirection="column" gap={0.5}>
+          <ArtifactSetBadges artifacts={artifacts} />
+        </Box>
+      </CardContent>
+      <MemberStats data={data} targets={teamChar.customMultiTargets.length} />
+    </CardThemed>
+  )
+}
+
+/** The member's stats with the new builds of the whole team, and as now. */
+function useMemberData(
+  teamId: string,
+  teamCharId: string,
+  assignment: TeamAssignment
+) {
+  const database = useDatabase()
+  const { gender } = useDBMeta()
+  const team = useTeam(teamId)
+  const teamChars = useDataManagerValues(database.teamChars)
+  const arts = useDataManagerValues(database.arts)
+  return useMemo(() => {
+    const characterKey = database.teamChars.get(teamCharId)?.key
+    if (!characterKey) return undefined
+    // every member changes: team buffs depend on the others' builds
+    const override = Object.fromEntries(
+      Object.entries(assignment).map(([id, ids]) => [
+        id,
+        { art: ids.map((art) => database.arts.get(art)).filter(notEmpty) },
+      ])
+    )
+    const next = getTeamDataCalc(
+      database,
+      teamId,
+      gender,
+      teamCharId,
+      0,
+      override
+    )
+    const current = getTeamDataCalc(database, teamId, gender, teamCharId)
+    const data = next?.[characterKey]?.target
+    return next && data
+      ? { data, teamData: next, compareData: current?.[characterKey]?.target }
+      : undefined
+  }, [database, gender, teamId, teamCharId, assignment, team, teamChars, arts])
+}
+
+function MemberStats({
+  data,
+  targets,
+}: {
+  data: ReturnType<typeof useMemberData>
+  targets: number
+}) {
+  if (!data) return null
+  const display = data.data.getDisplay()
+  const compare = data.compareData?.getDisplay()
+  return (
+    <DataContext.Provider value={data}>
+      <FieldDisplayList sx={{ width: '100%', borderRadius: 0 }}>
+        {Array.from({ length: targets }, (_, i) => (
+          <NodeFieldDisplay
+            key={`custom${i}`}
+            calcRes={display['custom']?.[i]}
+            compareCalcRes={compare?.['custom']?.[i]}
+          />
+        ))}
+        {Object.entries(display['basic']).map(([key, node]) => (
+          <NodeFieldDisplay
+            key={key}
+            calcRes={node}
+            compareCalcRes={compare?.['basic']?.[key]}
+          />
+        ))}
+      </FieldDisplayList>
+    </DataContext.Provider>
+  )
+}
+
+function ConfirmDialog({
+  title,
+  confirm,
+  onClose,
+  onConfirm,
+  children,
+}: {
+  title: string
+  confirm: string
+  onClose: () => void
+  onConfirm: () => void
+  children: ReactNode
+}) {
+  const { t } = useTranslation('page_team')
+  // the project's modals use this wrapper rather than Dialog (see #1498)
+  return (
+    <ModalWrapper open onClose={onClose} containerProps={{ maxWidth: 'sm' }}>
+      <CardThemed>
+        <CardContent>
+          <Typography variant="h6">{title}</Typography>
+        </CardContent>
+        <Divider />
+        <CardContent sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+          {children}
+          <Box display="flex" justifyContent="flex-end" gap={1}>
+            <Button color="secondary" onClick={onClose}>
+              {t('teamOptimizer.result.cancel')}
+            </Button>
+            <Button
+              color="success"
+              onClick={() => {
+                onConfirm()
+                onClose()
+              }}
+            >
+              {confirm}
+            </Button>
+          </Box>
+        </CardContent>
+      </CardThemed>
+    </ModalWrapper>
+  )
+}
+
+function SaveDialog({
+  defaultName,
+  onClose,
+  onSave,
+}: {
+  defaultName: string
+  onClose: () => void
+  onSave: (name: string, select: boolean) => void
+}) {
+  const { t } = useTranslation('page_team')
+  const [name, setName] = useState(defaultName)
+  const [select, setSelect] = useState(true)
+  return (
+    <ConfirmDialog
+      title={t('teamOptimizer.result.save')}
+      confirm={t('teamOptimizer.result.save')}
+      onClose={onClose}
+      onConfirm={() => onSave(name.trim() || defaultName, select)}
+    >
+      <TextField
+        autoFocus
+        label={t('teamOptimizer.result.buildName')}
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+      />
+      <FormControlLabel
+        label={t('teamOptimizer.result.selectSaved')}
+        control={
+          <Checkbox
+            checked={select}
+            onChange={(e) => setSelect(e.target.checked)}
+          />
+        }
+      />
+    </ConfirmDialog>
+  )
+}
+
+function EquipDialog({
+  teamId,
+  assignment,
+  onClose,
+  onEquip,
+}: {
+  teamId: string
+  assignment: TeamAssignment
+  onClose: () => void
+  onEquip: (select: boolean, keep: boolean) => void
+}) {
+  const { t } = useTranslation('page_team')
+  const database = useDatabase()
+  const [select, setSelect] = useState(true)
+  const [keep, setKeep] = useState(true)
+  const { changed, from } = equipChanges(database, teamId, assignment)
+  return (
+    <ConfirmDialog
+      title={t('teamOptimizer.result.equip')}
+      confirm={t('teamOptimizer.result.equip')}
+      onClose={onClose}
+      onConfirm={() => onEquip(select, keep)}
+    >
+      <Typography>
+        {t('teamOptimizer.result.equipDescription', { count: changed })}
+      </Typography>
+      {!!from.length && (
+        <Box display="flex" gap={2} flexWrap="wrap">
+          <Typography>{t('teamOptimizer.result.takenFrom')}</Typography>
+          {from.map((location) => (
+            <LocationName key={location} location={location} />
+          ))}
+        </Box>
+      )}
+      <FormControlLabel
+        label={t('teamOptimizer.result.keepCurrent')}
+        control={
+          <Checkbox
+            checked={keep}
+            onChange={(e) => setKeep(e.target.checked)}
+          />
+        }
+      />
+      <FormControlLabel
+        label={t('teamOptimizer.result.selectEquipped')}
+        control={
+          <Checkbox
+            checked={select}
+            onChange={(e) => setSelect(e.target.checked)}
+          />
+        }
+      />
+    </ConfirmDialog>
+  )
+}

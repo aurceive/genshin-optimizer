@@ -4,6 +4,7 @@ import './App.scss'
 export * from './components'
 export * from './consts'
 export * from './context'
+export { createTeamArtifactFilters } from './experiments/teamArtifactFilters'
 export type {
   TeamTarget,
   TeamTargetSpec,

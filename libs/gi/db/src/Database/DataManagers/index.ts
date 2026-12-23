@@ -93,6 +93,9 @@ import type {
   LoadoutExportSetting,
   Team,
   TeamMultiTarget,
+  TeamOptimizeConstraint,
+  TeamOptimizeSettings,
+  TeamTargetRef,
 } from './TeamDataManager'
 import { defLoadoutExportSetting } from './TeamDataManager'
 import type {
@@ -157,7 +160,10 @@ export type {
   Team,
   TeamCharacter,
   TeamMultiTarget,
+  TeamOptimizeConstraint,
+  TeamOptimizeSettings,
   TeamRegionCheckpoint,
+  TeamTargetRef,
   UnitAddress,
 }
 export {
