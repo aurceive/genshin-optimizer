@@ -1,0 +1,88 @@
+import { SandboxStorage } from '@genshin-optimizer/common/database'
+import { ArtCharDatabase } from '../ArtCharDatabase'
+import type { TeamOptResult } from './TeamOptResultDataManager'
+
+describe('team optimizer results', () => {
+  const storage = new SandboxStorage(undefined, 'go')
+  let database = new ArtCharDatabase(1, storage)
+  let teamId = ''
+  const result = (timestamp = 1): TeamOptResult => ({
+    teamId,
+    config: {
+      objective: { expression: '[Mitya: DMG]' },
+      constraints: [
+        { target: { teamCharId: 'a', customTarget: 'ER' }, minimum: 1.8 },
+      ],
+    },
+    status: 'stopped',
+    best: {
+      assignment: { a: ['1', '2', '3', '4', '5'] },
+      value: { objective: 10, constraints: [2] },
+    },
+    limit: 12,
+    elapsedMs: 100,
+    timestamp,
+  })
+
+  beforeEach(() => {
+    storage.clear()
+    database = new ArtCharDatabase(1, storage)
+    teamId = database.teams.new()
+  })
+
+  test('survive a reload and an export', () => {
+    const id = database.teamOptResults.new(result())
+    database = new ArtCharDatabase(1, storage)
+    expect(database.teamOptResults.get(id)).toMatchObject(result())
+
+    const good = JSON.parse(JSON.stringify(database.exportGOOD()))
+    const copy = new ArtCharDatabase(2, new SandboxStorage(undefined, 'go'))
+    copy.importGOOD(good, false, false, true)
+    expect(copy.teamOptResults.get(id)).toMatchObject(result())
+  })
+
+  test('drop what cannot be read', () => {
+    const id = database.teamOptResults.new(result())
+    storage.set(id, { ...result(), status: 'exhausted' })
+    database = new ArtCharDatabase(1, storage)
+    expect(database.teamOptResults.keys).toEqual([])
+    expect(storage.keys).not.toContain(id)
+  })
+
+  test('keep the latest ones, and none of a removed team', () => {
+    for (let i = 0; i < 40; i++) database.teamOptResults.new(result(i))
+    const kept = database.teamOptResults.values
+    expect(kept.length).toBe(30)
+    expect(Math.min(...kept.map(({ timestamp }) => timestamp))).toBe(10)
+    database.teams.remove(teamId)
+    expect(database.teamOptResults.values).toEqual([])
+  })
+
+  test('team targets and settings are stored with the team', () => {
+    const teamTargets = [{ name: 'sum', expression: '[Mitya: DMG] * 2' }]
+    const teamOptimize = {
+      objective: { teamTarget: 'sum' },
+      constraints: [
+        { target: { character: 'Mitya' as const, target: 'ER' }, minimum: 1 },
+        {},
+      ],
+    }
+    database.teams.set(teamId, { teamTargets, teamOptimize })
+    database = new ArtCharDatabase(1, storage)
+    expect(database.teams.get(teamId)).toMatchObject({
+      teamTargets,
+      teamOptimize,
+    })
+    database.teams.set(teamId, {
+      teamTargets: [{ name: 1 }],
+      teamOptimize: {
+        objective: { character: 'Nobody', target: 'ER' },
+        constraints: [{ target: {}, minimum: Number.NaN }],
+      },
+    } as never)
+    expect(database.teams.get(teamId)).toMatchObject({
+      teamTargets: [],
+      teamOptimize: { constraints: [{}] },
+    })
+  })
+})

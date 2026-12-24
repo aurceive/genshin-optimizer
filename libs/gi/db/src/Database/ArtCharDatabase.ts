@@ -23,6 +23,7 @@ import { PandoOptConfigDataManager } from './DataManagers/PandoOptConfigDataMana
 import { PandoTeamDataManager } from './DataManagers/PandoTeamDataManager'
 import { TeamCharacterDataManager } from './DataManagers/TeamCharacterDataManager'
 import { TeamDataManager } from './DataManagers/TeamDataManager'
+import { TeamOptResultDataManager } from './DataManagers/TeamOptResultDataManager'
 import { WeaponDataManager } from './DataManagers/WeaponDataManager'
 import type { IGO, ImportResult } from './exim'
 import { GOSource, newImportResult } from './exim'
@@ -39,6 +40,7 @@ export class ArtCharDatabase extends Database {
   teamChars: TeamCharacterDataManager
   customTargetDrafts: CustomTargetDraftDataManager
   teams: TeamDataManager
+  teamOptResults: TeamOptResultDataManager
   pandoGeneratedBuildList: PandoGeneratedBuildListDataManager
   pandoOptConfigs: PandoOptConfigDataManager
   pandoTeams: PandoTeamDataManager
@@ -92,6 +94,9 @@ export class ArtCharDatabase extends Database {
     // Depends on TeamChar
     this.teams = new TeamDataManager(this)
 
+    // Depends on Team
+    this.teamOptResults = new TeamOptResultDataManager(this)
+
     this.pandoGeneratedBuildList = new PandoGeneratedBuildListDataManager(this)
     this.pandoOptConfigs = new PandoOptConfigDataManager(this)
     this.pandoTeams = new PandoTeamDataManager(this)
@@ -119,6 +124,7 @@ export class ArtCharDatabase extends Database {
     this.builds.followAny(updateLastEdit)
     this.teamChars.followAny(updateLastEdit)
     this.teams.followAny(updateLastEdit)
+    this.teamOptResults.followAny(updateLastEdit)
     this.pandoGeneratedBuildList.followAny(updateLastEdit)
     this.pandoOptConfigs.followAny(updateLastEdit)
     this.pandoTeams.followAny(updateLastEdit)
@@ -143,6 +149,7 @@ export class ArtCharDatabase extends Database {
       this.teamChars,
       this.customTargetDrafts,
       this.teams,
+      this.teamOptResults,
       this.pandoGeneratedBuildList,
       this.pandoOptConfigs,
       this.pandoTeams,

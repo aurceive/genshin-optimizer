@@ -98,8 +98,17 @@ import type {
   LoadoutDatum,
   LoadoutExportSetting,
   Team,
+  TeamMultiTarget,
+  TeamOptimizeConstraint,
+  TeamOptimizeSettings,
+  TeamTargetRef,
 } from './TeamDataManager'
 import { defLoadoutExportSetting } from './TeamDataManager'
+import type {
+  TeamConstraint,
+  TeamOptResult,
+  TeamTargetSpec,
+} from './TeamOptResultDataManager'
 import type { ICachedWeapon } from './WeaponDataManager'
 import {
   defaultInitialWeapon,
@@ -156,6 +165,13 @@ export type {
   StatFilters,
   Team,
   TeamCharacter,
+  TeamConstraint,
+  TeamMultiTarget,
+  TeamOptimizeConstraint,
+  TeamOptimizeSettings,
+  TeamOptResult,
+  TeamTargetRef,
+  TeamTargetSpec,
   UnitAddress,
 }
 export {
