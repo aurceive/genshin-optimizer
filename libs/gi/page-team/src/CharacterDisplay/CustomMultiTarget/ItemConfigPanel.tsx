@@ -339,7 +339,7 @@ export default function ItemConfigPanel({
       sx={{
         boxShadow: '0 0 10px black',
         position: 'sticky',
-        bottom: `10px`,
+        bottom: '10px',
         zIndex: 1000,
       }}
     >
