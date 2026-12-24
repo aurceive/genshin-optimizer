@@ -4,21 +4,25 @@ import {
 } from '@genshin-optimizer/common/database-ui'
 import { CardThemed } from '@genshin-optimizer/common/ui'
 import { notEmpty } from '@genshin-optimizer/common/util'
-import { artSlotMainKeys } from '@genshin-optimizer/gi/consts'
+import {
+  artSlotMainKeys,
+  type CharacterKey,
+} from '@genshin-optimizer/gi/consts'
 import type { LoadoutDatum } from '@genshin-optimizer/gi/db'
 import {
-  useCharacter,
   useDatabase,
-  useDBMeta,
   useOptConfig,
   useTeam,
   useTeamChar,
 } from '@genshin-optimizer/gi/db-ui'
 import { SlotIcon, StatIcon } from '@genshin-optimizer/gi/svgicons'
+import type { dataContextObj } from '@genshin-optimizer/gi/ui'
 import {
   ArtifactSetName,
-  CharacterName,
-  CharIconSide,
+  CharacterCardHeader,
+  CharacterCardHeaderContent,
+  DataContext,
+  useTeamDataNoContext,
   WeaponName,
 } from '@genshin-optimizer/gi/ui'
 import SettingsIcon from '@mui/icons-material/Settings'
@@ -29,9 +33,10 @@ import {
   CardContent,
   Divider,
   Grid,
+  Skeleton,
   Typography,
 } from '@mui/material'
-import { Fragment, useMemo, useState } from 'react'
+import { Fragment, Suspense, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { allowedSets, type MemberInput, teamInputSummary } from './inputSummary'
 import MemberPanel from './MemberPanel'
@@ -66,6 +71,7 @@ export default function MemberSettings({
           <Grid item xs={1} key={loadout?.teamCharId ?? index}>
             {loadout && (
               <MemberSummary
+                teamId={teamId}
                 loadout={loadout}
                 input={inputs.find(
                   ({ teamCharId }) => teamCharId === loadout.teamCharId
@@ -99,11 +105,13 @@ export default function MemberSettings({
 }
 
 function MemberSummary({
+  teamId,
   loadout,
   input,
   selected,
   onConfigure,
 }: {
+  teamId: string
   loadout: LoadoutDatum
   input: MemberInput | undefined
   selected: boolean
@@ -111,10 +119,8 @@ function MemberSummary({
 }) {
   const { t } = useTranslation('page_team')
   const database = useDatabase()
-  const { gender } = useDBMeta()
   const teamChar = useTeamChar(loadout.teamCharId)!
   const config = useOptConfig(teamChar.optConfigId)
-  const character = useCharacter(teamChar.key)
   // the weapon of the loadout may be the character's, a build's or a TC build's
   useDataManagerValues(database.weapons)
   useDataManagerValues(database.builds)
@@ -131,17 +137,11 @@ function MemberSummary({
         borderColor: selected ? 'success.main' : 'transparent',
       }}
     >
-      <CardContent sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-        <CharIconSide characterKey={teamChar.key} />
-        <Typography sx={{ fontWeight: 'bold', ml: 1 }}>
-          <CharacterName characterKey={teamChar.key} gender={gender} />
-        </Typography>
-        {character && (
-          <Typography variant="body2" color="text.secondary">
-            C{character.constellation}
-          </Typography>
-        )}
-      </CardContent>
+      <MemberHeader
+        teamId={teamId}
+        teamCharId={loadout.teamCharId}
+        characterKey={teamChar.key}
+      />
       <Divider />
       <CardContent
         sx={{ flexGrow: 1, display: 'flex', flexDirection: 'column', gap: 0.5 }}
@@ -213,6 +213,38 @@ function MemberSummary({
         {t('teamOptimizer.member.configure')}
       </Button>
     </CardThemed>
+  )
+}
+
+/** The character's picture, level, constellation and talents. */
+function MemberHeader({
+  teamId,
+  teamCharId,
+  characterKey,
+}: {
+  teamId: string
+  teamCharId: string
+  characterKey: CharacterKey
+}) {
+  const teamData = useTeamDataNoContext(teamId, teamCharId)
+  const data = teamData?.[characterKey]?.target
+  const dataContext: dataContextObj | undefined = useMemo(
+    () =>
+      data && teamData ? { data, teamData, compareData: undefined } : undefined,
+    [data, teamData]
+  )
+  const placeholder = (
+    <Skeleton variant="rectangular" width="100%" height={180} />
+  )
+  if (!dataContext) return placeholder
+  return (
+    <Suspense fallback={placeholder}>
+      <DataContext.Provider value={dataContext}>
+        <CharacterCardHeader characterKey={characterKey}>
+          <CharacterCardHeaderContent characterKey={characterKey} />
+        </CharacterCardHeader>
+      </DataContext.Provider>
+    </Suspense>
   )
 }
 
