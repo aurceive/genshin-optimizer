@@ -1,6 +1,6 @@
 import { forEachNodes } from './internal'
 import type { OptNode } from './optimization'
-import { precompute, testing } from './optimization'
+import { optimize, precompute, testing } from './optimization'
 import type { AnyNode, ConstantNode, Data, Info } from './type'
 import {
   constant,
@@ -8,11 +8,13 @@ import {
   data,
   dynRead,
   infoMut,
+  lookup,
   max,
   min,
   prod,
   resetData,
   sum,
+  threshold,
 } from './utils'
 
 const { constantFold } = testing
@@ -121,6 +123,25 @@ describe('optimization', () => {
         (x) => (x as ConstantNode<number>).value
       )
     ).toEqual([77, 66 + 77])
+  })
+  test('lookup by a threshold whose branches are both dynamic', () => {
+    // index = r0 >= 2 ? (r1 >= 2 ? 'a' : 'b') : (r1 >= 4 ? 'c' : 'd')
+    const index = threshold(
+      inputs[0],
+      2,
+      threshold(inputs[1], 2, 'a', 'b'),
+      threshold(inputs[1], 4, 'c', 'd')
+    )
+    const f = lookup(
+      index,
+      { a: constant(1), b: constant(2), c: constant(3), d: constant(4) },
+      0
+    )
+    const [opt] = optimize([f], {})
+    const compute = precompute([opt], {}, (x) => x.path[1], 1)
+    const at = (r0: number, r1: number) =>
+      compute([{ values: { 0: r0, 1: r1 } }] as const)[0]
+    expect([at(2, 2), at(2, 0), at(0, 4), at(0, 3)]).toEqual([1, 2, 3, 4])
   })
   describe('precomputing', () => {
     test('Base', () => {
