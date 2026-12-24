@@ -187,14 +187,16 @@ function MemberSummary({
             count: teamChar.customMultiTargets.length,
           })}
         </Typography>
+        {!!input?.statMinimums && (
+          <Typography variant="body2">
+            {t('teamOptimizer.input.statMinimums', {
+              count: input.statMinimums,
+            })}
+          </Typography>
+        )}
         <Typography variant="body2" color="text.secondary">
           {t('teamOptimizer.input.pool', { count: input?.artifacts ?? 0 })}
         </Typography>
-        {input?.ignoredStatMinimums && (
-          <Alert severity="warning">
-            {t('teamOptimizer.input.statMinimums')}
-          </Alert>
-        )}
         {!!input?.belowAssumedLevel && (
           <Alert severity="warning">
             {t('teamOptimizer.input.assumedLevel', {

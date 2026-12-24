@@ -1,4 +1,4 @@
-export { hasValue } from './model.js'
+export { hasValue, openMinima } from './model.js'
 export type {
   SetRules,
   Team,
@@ -8,7 +8,7 @@ export type {
   TeamProblem,
   TeamValue,
 } from './problem.js'
-export { setsAllowed } from './problem.js'
+export { reachesMinima, setsAllowed } from './problem.js'
 export { createSearchHost } from './searchHost.js'
 export type {
   SearchPort,

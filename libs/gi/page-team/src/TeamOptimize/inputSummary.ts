@@ -18,6 +18,7 @@ import { setsAllowed } from '@genshin-optimizer/gi/team-solver'
 import {
   artifactSetRules,
   createTeamArtifactFilters,
+  reachesStatMinimums,
 } from '@genshin-optimizer/gi/ui'
 import { setKeysByRarities } from '@genshin-optimizer/gi/util'
 
@@ -28,8 +29,8 @@ export type MemberInput = {
   artifacts: number
   /** Slots without any artifact: no team can be built. */
   emptySlots: ArtifactSlotKey[]
-  /** Minimum final stats are set, which the team search does not use. */
-  ignoredStatMinimums: boolean
+  /** How many minimum final stats a build must reach. */
+  statMinimums: number
   /**
    * Artifacts below the assumed main stat level of the character, which the team
    * search counts at their current level.
@@ -69,9 +70,9 @@ export function teamInputSummary(database: ArtCharDatabase, teamId: string) {
           characterKey,
           artifacts: pool.length,
           emptySlots: allArtifactSlotKeys.filter((slot) => !slots.has(slot)),
-          ignoredStatMinimums: Object.values(config.statFilters).some((rows) =>
-            rows.some(({ disabled }) => !disabled)
-          ),
+          statMinimums: Object.values(config.statFilters)
+            .flat()
+            .filter(({ disabled }) => !disabled).length,
           belowAssumedLevel: pool.filter(
             ({ level, rarity }) =>
               level < Math.min(config.mainStatAssumptionLevel, rarity * 4)
@@ -147,8 +148,8 @@ export function allowedSets(exclusion: ArtSetExclusion, pieces: 2 | 4) {
 }
 
 /**
- * Whether a found team still passes every member's filters and set rules, which
- * may have changed since the search.
+ * Whether a found team still passes every member's filters, set rules and
+ * minimum stats, which may have changed since the search.
  */
 export function assignmentAllowed(
   database: ArtCharDatabase,
@@ -157,7 +158,7 @@ export function assignmentAllowed(
 ) {
   const members = searchMembers(database, teamId)
   const filters = createTeamArtifactFilters(members)
-  return members.every(({ teamCharId, config }) => {
+  const allowed = members.every(({ teamCharId, config }) => {
     const arts = (assignment[teamCharId] ?? []).map((id) =>
       database.arts.get(id)
     )
@@ -169,4 +170,5 @@ export function assignmentAllowed(
       )
     )
   })
+  return allowed && reachesStatMinimums(database, teamId, assignment)
 }

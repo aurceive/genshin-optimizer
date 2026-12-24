@@ -73,7 +73,7 @@ it('has the values of the calculator for any artifacts', () => {
   addArtifacts(db, 6)
   const constraint = { teamCharId: ids[1], customTarget: 'dmg' }
   const { problem, evaluator } = createTeamProblem(db, teamId, sum, [
-    { target: constraint, minimum: 0 },
+    { target: constraint, minimum: 1e9 },
   ])
   expect(problem.members[0].slots.map((slot) => slot.length)).toEqual(
     allArtifactSlotKeys.map(() => 10)
@@ -110,6 +110,43 @@ it('takes the rules of the members with set filters', () => {
   ])
 })
 
+it('makes every member reach its own minimum stats', () => {
+  const { db, ids, teamId, target } = teamFixture()
+  addArtifacts(db, 6)
+  const setMinimums = (statFilters: Record<string, number>) =>
+    db.optConfigs.set(db.teamChars.get(ids[1])!.optConfigId, {
+      statFilters: Object.fromEntries(
+        Object.entries(statFilters).map(([stat, value]) => [
+          JSON.stringify(['basic', stat]),
+          [
+            { value, disabled: false },
+            { value: 1e9, disabled: true },
+          ],
+        ])
+      ),
+    })
+  const constraints = [{ target, minimum: 1 }]
+  setMinimums({ enerRech_: 200, hp: 100 })
+  const { problem, evaluator, verify } = createTeamProblem(
+    db,
+    teamId,
+    target,
+    constraints
+  )
+  // in the units of the formulas, without what every team reaches
+  expect(problem.minima).toEqual([2])
+  const team = ids.map((id, m) =>
+    allArtifactSlotKeys.map((slot) => evaluator.domains[id][slot][m].id)
+  )
+  const { constraints: values } = verify(team)!
+  const stats = evaluator.evaluate(
+    Object.fromEntries(ids.map((id, i) => [id, team[i]]))
+  )
+  expect(stats.stats).toHaveLength(2)
+  expect(values).toEqual([stats.stats[0]])
+  expect(valuesOf(problem, team)[1]).toBeCloseTo(values[0], 12)
+})
+
 it('refuses a target without a value', () => {
   const { db, teamId } = teamFixture()
   const target = { expression: '[Mitya: dmg] / 0' }
@@ -141,7 +178,7 @@ it('searches the team as it was at the start', async () => {
   expect(status).toBe('proven')
   const { evaluator } = createTeamProblem(db, teamId, sum, [])
   expect(evaluator.check(best!.assignment)).toEqual([])
-  expect(evaluator.evaluate(best!.assignment)).toEqual(best!.value)
+  expect(evaluator.evaluate(best!.assignment)).toMatchObject(best!.value)
   expect(best!.value.objective).toBeGreaterThan(
     evaluator.evaluate(evaluator.initial).objective
   )

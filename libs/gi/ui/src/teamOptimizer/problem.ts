@@ -4,8 +4,12 @@ import type {
   TeamConstraint,
   TeamTargetSpec,
 } from '@genshin-optimizer/gi/db'
-import type { Team, TeamProblem } from '@genshin-optimizer/gi/team-solver'
-import { hasValue } from '@genshin-optimizer/gi/team-solver'
+import type {
+  Team,
+  TeamProblem,
+  TeamValue,
+} from '@genshin-optimizer/gi/team-solver'
+import { hasValue, openMinima } from '@genshin-optimizer/gi/team-solver'
 import { forEachNodes } from '@genshin-optimizer/gi/wr'
 import { artifactInputs, compileTeamTargets } from './compile'
 import { createTeamEvaluator, type TeamAssignment } from './evaluator'
@@ -41,7 +45,9 @@ export function createTeamProblem(
 
   evaluator.checkTargets()
   const specs = [objective, ...constraints.map(({ target }) => target)]
-  const targets = compileTeamTargets(database, teamId, specs)
+  const compiled = compileTeamTargets(database, teamId, specs)
+  const { stats } = compiled
+  const targets = [...compiled.targets, ...stats.map(({ value }) => value)]
   const keys = new Set<string>()
   forEachNodes(
     targets,
@@ -59,9 +65,9 @@ export function createTeamProblem(
     }
   })
   const inputIndex = new Map(inputs.map(({ key }, i) => [key, i]))
-  const problem: TeamProblem = {
+  const full: TeamProblem = {
     targets,
-    minima: constraints.map(({ minimum }) => minimum),
+    minima: [...constraints, ...stats].map(({ minimum }) => minimum),
     inputs,
     members: members.map(({ teamCharId }) => {
       const rules = setRules[teamCharId]
@@ -82,9 +88,24 @@ export function createTeamProblem(
       }
     }),
   }
-  if (problem.members.every(({ slots }) => slots.every((s) => s.length))) {
-    const failed = specs.findIndex((_, i) => !hasValue(problem, i))
+  if (full.members.every(({ slots }) => slots.every((s) => s.length))) {
+    const failed = specs.findIndex((_, i) => !hasValue(full, i))
     if (failed >= 0) throw new TeamTargetValueError(specs[failed])
   }
-  return { problem, evaluator, toAssignment }
+  // A minimum that every team reaches would only make the search slower.
+  const open = openMinima(full)
+  const problem: TeamProblem = {
+    ...full,
+    targets: [targets[0], ...open.map((i) => targets[i + 1])],
+    minima: open.map((i) => full.minima[i]),
+  }
+  /** The values of a team, undefined for one that is not allowed. */
+  function verify(team: Team): TeamValue | undefined {
+    const assignment = toAssignment(team)
+    if (evaluator.check(assignment).length) return undefined
+    const { objective, constraints, stats } = evaluator.evaluate(assignment)
+    const all = [...constraints, ...stats]
+    return { objective, constraints: open.map((i) => all[i]) }
+  }
+  return { problem, evaluator, toAssignment, verify }
 }

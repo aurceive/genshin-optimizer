@@ -13,6 +13,7 @@ import { getTeamDataCalc } from '../hooks/useTeamData'
 import { createTeamArtifactFilters } from './artifactFilters'
 import { evaluateTeamExpression } from './expression'
 import { artifactSetRules } from './setRules'
+import { hasStatMinimums, memberStatMinimums } from './statMinimums'
 import { resolveTeamTargetSpec, type TeamTarget } from './target'
 
 /** Artifact IDs of each member (by teamCharId), in slot order. */
@@ -175,7 +176,11 @@ export function createTeamEvaluator(
     return violations
   }
 
-  /** `unchecked` skips the feasibility check (to compare formulas on any team). */
+  /**
+   * The values of the objective, of the constrained targets, and of the stats
+   * that the members' settings give minimums for (see `compileTeamTargets`).
+   * `unchecked` skips the feasibility check (to compare formulas on any team).
+   */
   function evaluate(assignment: TeamAssignment, unchecked = false) {
     const violations = unchecked ? [] : check(assignment)
     if (violations.length)
@@ -188,31 +193,32 @@ export function createTeamEvaluator(
     )
     const teamDataByMember = new Map<
       string,
-      ReturnType<typeof getTeamDataCalc>
+      NonNullable<ReturnType<typeof getTeamDataCalc>>
     >()
+    function dataOf(teamCharId: string) {
+      let teamData = teamDataByMember.get(teamCharId)
+      if (teamData) return teamData
+      teamData = getTeamDataCalc(
+        database,
+        teamId,
+        database.gender,
+        teamCharId,
+        0,
+        override
+      )
+      if (
+        !teamData ||
+        internalMembers.some(({ characterKey }) => !teamData![characterKey])
+      )
+        throw new Error('Calculator omitted a team member')
+      teamDataByMember.set(teamCharId, teamData)
+      return teamData
+    }
     const leafValues = targets.map(
       ({ teamCharId, customTarget, owner, index }) => {
-        if (!teamDataByMember.has(teamCharId))
-          teamDataByMember.set(
-            teamCharId,
-            getTeamDataCalc(
-              database,
-              teamId,
-              database.gender,
-              teamCharId,
-              0,
-              override
-            )
-          )
-        const teamData = teamDataByMember.get(teamCharId)
-        if (
-          !teamData ||
-          internalMembers.some(({ characterKey }) => !teamData[characterKey])
-        )
-          throw new Error('Calculator omitted a team member')
-        const calc = teamData[owner.characterKey]?.target
-        const node = calc?.data[0]?.display?.['custom']?.[index]
-        if (!calc || !node)
+        const calc = dataOf(teamCharId)[owner.characterKey]!.target
+        const node = calc.data[0]?.display?.['custom']?.[index]
+        if (!node)
           throw new Error(`Cannot resolve custom target ${customTarget}`)
         const value = calc.get(node).value
         if (typeof value !== 'number' || !Number.isFinite(value))
@@ -242,7 +248,17 @@ export function createTeamEvaluator(
     )
       throw new Error('Team target expression is not a finite number')
     const [value, ...constraintValues] = values
-    return { objective: value, constraints: constraintValues }
+    const stats = internalMembers.flatMap(
+      ({ teamCharId, characterKey, config }) => {
+        if (!hasStatMinimums(config)) return []
+        const teamData = dataOf(teamCharId)
+        const calc = teamData[characterKey]!.target
+        return memberStatMinimums(database, teamCharId, teamData).map(
+          ({ value }) => calc.get(value).value
+        )
+      }
+    )
+    return { objective: value, constraints: constraintValues, stats }
   }
   /**
    * Throws if a target reads a formula that its character does not have: the

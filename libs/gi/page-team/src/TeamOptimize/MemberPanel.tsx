@@ -49,6 +49,7 @@ import ArtifactSetConfig from '../CharacterDisplay/Tabs/TabOptimize/Components/A
 import BonusStatsCard from '../CharacterDisplay/Tabs/TabOptimize/Components/BonusStatsCard'
 import ExcludeArt from '../CharacterDisplay/Tabs/TabOptimize/Components/ExcludeArt'
 import MainStatSelectionCard from '../CharacterDisplay/Tabs/TabOptimize/Components/MainStatSelectionCard'
+import StatFilterCard from '../CharacterDisplay/Tabs/TabOptimize/Components/StatFilterCard'
 import UseEquipped from '../CharacterDisplay/Tabs/TabOptimize/Components/UseEquipped'
 import { memberPool } from './inputSummary'
 
@@ -221,6 +222,7 @@ function PanelContent({
             <ArtifactSetConfig disabled={disabled} />
             <UseEquipped disabled={disabled} allowListTotal={pool.equipped} />
             <ExcludeArt disabled={disabled} excludedTotal={pool.excluded} />
+            <StatFilterCard disabled={disabled} />
           </Grid>
         </Grid>
       </CardContent>

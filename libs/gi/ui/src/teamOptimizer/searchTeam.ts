@@ -2,6 +2,7 @@ import { SandboxStorage } from '@genshin-optimizer/common/database'
 import type { TeamConstraint, TeamTargetSpec } from '@genshin-optimizer/gi/db'
 import { ArtCharDatabase } from '@genshin-optimizer/gi/db'
 import type {
+  Team,
   TeamSearchOptions,
   TeamSearchStatus,
   TeamValue,
@@ -28,27 +29,31 @@ export async function* searchTeam(
   config: { objective: TeamTargetSpec; constraints: readonly TeamConstraint[] },
   options: Pick<TeamSearchOptions, 'threads' | 'signal' | 'createWorker'> = {}
 ): AsyncGenerator<TeamSearchProgress, void> {
-  const { problem, evaluator, toAssignment } = createTeamProblem(
+  const { problem, evaluator, toAssignment, verify } = createTeamProblem(
     copyOf(database),
     teamId,
     config.objective,
     config.constraints
   )
+  let result:
+    | { team: Team; best: NonNullable<TeamSearchProgress['best']> }
+    | undefined
   for await (const { best, ...event } of solveTeam(problem, {
     ...options,
-    verify: (team) => {
-      const assignment = toAssignment(team)
-      return evaluator.check(assignment).length
-        ? undefined
-        : evaluator.evaluate(assignment)
-    },
+    verify,
   }))
-    yield {
-      ...event,
-      ...(best && {
-        best: { assignment: toAssignment(best.team), value: best.value },
-      }),
+    yield { ...event, ...(best && { best: resultOf(best.team) }) }
+
+  /** The same object as long as the team is the same. */
+  function resultOf(team: Team) {
+    if (result?.team !== team) {
+      const assignment = toAssignment(team)
+      const { objective, constraints } = evaluator.evaluate(assignment)
+      const best = { assignment, value: { objective, constraints } }
+      result = { team, best }
     }
+    return result.best
+  }
 }
 
 function copyOf(database: ArtCharDatabase): ArtCharDatabase {

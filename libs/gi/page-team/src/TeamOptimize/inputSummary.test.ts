@@ -14,7 +14,7 @@ it('reports the pool of every member and the settings it leaves out', () => {
     members.map(() => ({
       artifacts: 10,
       emptySlots: [],
-      ignoredStatMinimums: false,
+      statMinimums: 0,
       belowAssumedLevel: 0,
     }))
   )
@@ -35,7 +35,7 @@ it('reports the pool of every member and the settings it leaves out', () => {
   )
   expect(inputs[0]).toMatchObject({
     artifacts: 9,
-    ignoredStatMinimums: true,
+    statMinimums: 1,
     belowAssumedLevel: 1,
   })
   // the exclusion of one member applies to the other as well, and the default
@@ -91,4 +91,16 @@ it('tells whether a found team still passes the filters and set rules', () => {
     artExclusion: [mitya.artifactIds[0]],
   })
   expect(assignmentAllowed(database, teamId, assignment)).toBe(false)
+
+  const minimum = (value: number, disabled = false) =>
+    database.optConfigs.set(optConfigId, {
+      artExclusion: [],
+      statFilters: { '["basic","hp"]': [{ value, disabled }] },
+    })
+  minimum(1000)
+  expect(assignmentAllowed(database, teamId, assignment)).toBe(true)
+  minimum(1e6)
+  expect(assignmentAllowed(database, teamId, assignment)).toBe(false)
+  minimum(1e6, true)
+  expect(assignmentAllowed(database, teamId, assignment)).toBe(true)
 })

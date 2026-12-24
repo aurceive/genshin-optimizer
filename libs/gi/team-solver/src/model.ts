@@ -1,5 +1,5 @@
 import type { OptNode } from '@genshin-optimizer/gi/wr'
-import { compileIntervalTargets } from './bounds.js'
+import { BOUND_TOLERANCE, compileIntervalTargets } from './bounds.js'
 import { compileTargets } from './compile.js'
 import { inputDirections } from './monotonicity.js'
 import { setsAllowed, type TeamProblem } from './problem.js'
@@ -73,21 +73,7 @@ export function createTeamModel(problem: TeamProblem): TeamModel {
         )
     )
   )
-  // the box of everything that is reachable at all
-  const lo = new Float64Array(inputCount)
-  const hi = new Float64Array(inputCount)
-  for (const slots of contributions)
-    for (const vectors of slots)
-      for (let k = 0; k < inputCount && vectors.size; k++) {
-        let low = Number.POSITIVE_INFINITY
-        let high = Number.NEGATIVE_INFINITY
-        for (const vector of vectors.values()) {
-          if (vector[k] < low) low = vector[k]
-          if (vector[k] > high) high = vector[k]
-        }
-        lo[k] += low
-        hi[k] += high
-      }
+  const { lo, hi } = reachableInputs(problem)
   const rules = members.map(({ rules }) => {
     const sets = new Map(
       Object.entries(rules?.sets ?? {}).map(([set, counts]) => [
@@ -146,6 +132,50 @@ export function createTeamModel(problem: TeamProblem): TeamModel {
       new Set(inputs.flatMap(({ key, set }) => (set === undefined ? [] : key)))
     ),
   }
+}
+
+/** The box of everything that is reachable at all. */
+function reachableInputs({ inputs, members }: TeamProblem) {
+  const lo = new Float64Array(inputs.length)
+  const hi = new Float64Array(inputs.length)
+  for (const { slots } of members)
+    for (const artifacts of slots) {
+      if (!artifacts.length) continue
+      const least = new Float64Array(inputs.length).fill(
+        Number.POSITIVE_INFINITY
+      )
+      const most = new Float64Array(inputs.length).fill(
+        Number.NEGATIVE_INFINITY
+      )
+      const vector = new Float64Array(inputs.length)
+      for (const { values } of artifacts) {
+        vector.fill(0)
+        for (const [input, value] of values) vector[input] += value
+        for (let k = 0; k < vector.length; k++) {
+          if (vector[k] < least[k]) least[k] = vector[k]
+          if (vector[k] > most[k]) most[k] = vector[k]
+        }
+      }
+      for (let k = 0; k < lo.length; k++) {
+        lo[k] += least[k]
+        hi[k] += most[k]
+      }
+    }
+  return { lo, hi }
+}
+
+/** The minima, by their index, that not every combination of builds reaches. */
+export function openMinima(problem: TeamProblem): number[] {
+  const { targets, inputs, minima } = problem
+  if (!minima.length) return []
+  const { lo, hi } = reachableInputs(problem)
+  const bounds = compileIntervalTargets(
+    targets.slice(1),
+    new Map(inputs.map(({ key }, i) => [key, i]))
+  )(lo, hi)
+  return minima.flatMap((minimum, i) =>
+    bounds[2 * i] >= minimum + BOUND_TOLERANCE * Math.abs(minimum) ? [] : [i]
+  )
 }
 
 /** Whether the targets only ask if these inputs are at least 2 or 4. */
