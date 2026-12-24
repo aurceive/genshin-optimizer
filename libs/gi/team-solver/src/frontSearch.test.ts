@@ -33,7 +33,7 @@ describe('front search', () => {
         const weaker = values[Math.floor(next() * values.length)]?.[0]
         for (const start of new Set([undefined, weaker, best])) {
           let record = start
-          const search = createFrontSearch(model)!
+          const search = createFrontSearch(model)!.search
           for (const limit of search({
             record: () => record,
             onTeam: (team) => {

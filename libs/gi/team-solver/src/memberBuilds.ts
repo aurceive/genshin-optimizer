@@ -88,15 +88,22 @@ type Part = Box & {
   counted?: string[]
 }
 type Claim = { set: string; input: number; pieces: number }
-/** Builds to enumerate: one alternative of every part. */
-type Plan = {
+/** Builds to enumerate, in plain data so that another thread can do it. */
+export type Plan = {
   claims: readonly Claim[]
-  parts: Part[]
+  /** The groups of slots, for a member with set rules: an index of `SPLITS`. */
+  split?: number
+  /** The set of each slot or group, undefined for any other set. */
+  sets: readonly (string | undefined)[]
   bound: number
   /** Likely stats of parts s, s + 1, ... in a good build, for every s. */
   typical: Float64Array[]
-  /** Sets that are taken from the start. */
-  mask?: Int32Array
+}
+/** All builds of a member that can be wanted, divided into plans. */
+export type BuildPlans = {
+  /** The most promising first: a good build spares the plans after it. */
+  plans: () => Plan[]
+  run: (plan: Plan) => void
 }
 
 /**
@@ -317,12 +324,15 @@ export function createBuildSearch(
       held: ReadonlyMap<string, number>[]
     }
     /**
-     * Enumerate the builds of a plan part by part. `words` is the size of the
-     * masks; `limits` says how many thresholds each counted set may reach.
+     * Enumerate the builds of a plan: one alternative of every part. `words` is
+     * the size of the masks, `mask` holds the sets that are taken from the
+     * start; `limits` says how many thresholds each counted set may reach.
      */
     function run(
-      { claims, parts, mask, bound, typical }: Plan,
+      { claims, bound, typical }: Plan,
+      parts: readonly Part[],
       words: number,
+      mask: Int32Array | undefined,
       limits: ReadonlyMap<string, number>
     ) {
       if (!hopeful(bound)) return
@@ -503,16 +513,11 @@ export function createBuildSearch(
         report(list, layer.data.subarray(i * d, (i + 1) * d))
       })
     }
-    function runAll(
-      plans: Plan[],
-      words: number,
-      limits: (claims: readonly Claim[]) => ReadonlyMap<string, number>
-    ) {
-      // the most promising first: a good build spares the plans after it
+    function best(plans: Plan[]) {
       plans.sort((a, b) => b.bound - a.bound)
       if (goal.beam !== undefined)
         plans.length = Math.min(plans.length, BEAM_PLANS)
-      for (const plan of plans) run(plan, words, limits(plan.claims))
+      return plans
     }
     return {
       d,
@@ -522,7 +527,8 @@ export function createBuildSearch(
       claim,
       rootBound,
       hopeful,
-      runAll,
+      run,
+      best,
     }
   }
 
@@ -559,9 +565,12 @@ export function createBuildSearch(
     m: number,
     banned: ReadonlySet<string>,
     goal: BuildGoal
-  ) {
-    const { d, dirs, pools, readCounts, claim, rootBound, hopeful, runAll } =
-      setup(m, banned, goal)
+  ): BuildPlans {
+    const { d, dirs, pools, readCounts, claim, rootBound, ...search } = setup(
+      m,
+      banned,
+      goal
+    )
     const strict = new Set(
       readCounts.flatMap(({ set, input }) =>
         goal.directions[input] === 1 ? [] : [set]
@@ -598,38 +607,44 @@ export function createBuildSearch(
       partCache.set(key, part)
       return part
     }
-    const claims = readCounts.flatMap(({ set, input }) =>
-      thresholds.map((pieces) => ({ set, input, pieces }))
-    )
-    const plans: Plan[] = []
-    function plan(claims: Claim[]) {
-      claim(claims)
-      for (const sets of claimedSlots(claims)) {
-        const parts = sets
-          .map((set, slot) => partOf(slot, set))
-          .sort((a, b) => a.ids.length - b.ids.length)
-        if (!parts[0].ids.length) continue
-        const root = rootBound(parts)
-        if (hopeful(root.bound)) plans.push({ claims, parts, ...root })
+    const partsOf = (sets: Plan['sets']) =>
+      sets
+        .map((set, slot) => partOf(slot, set))
+        .sort((a, b) => a.ids.length - b.ids.length)
+    function plans() {
+      const plans: Plan[] = []
+      const add = (claims: Claim[]) => {
+        claim(claims)
+        for (const sets of claimedSlots(claims)) {
+          const parts = partsOf(sets)
+          if (!parts[0].ids.length) continue
+          const root = rootBound(parts)
+          if (search.hopeful(root.bound)) plans.push({ claims, sets, ...root })
+        }
       }
+      const claims = readCounts.flatMap(({ set, input }) =>
+        thresholds.map((pieces) => ({ set, input, pieces }))
+      )
+      add([])
+      claims.forEach((a, i) => {
+        add([a])
+        for (const b of claims.slice(i + 1))
+          if (a.set !== b.set && a.pieces + b.pieces <= SLOTS) add([a, b])
+      })
+      return search.best(plans)
     }
-    plan([])
-    claims.forEach((a, i) => {
-      plan([a])
-      for (const b of claims.slice(i + 1))
-        if (a.set !== b.set && a.pieces + b.pieces <= SLOTS) plan([a, b])
-    })
-    runAll(
+    return {
       plans,
-      0,
-      (claims) =>
-        new Map(
+      run(plan) {
+        const limits = new Map(
           [...strict].map((set) => [
             set,
-            levelOf(claims.find((c) => c.set === set)?.pieces ?? 0),
+            levelOf(plan.claims.find((c) => c.set === set)?.pieces ?? 0),
           ])
         )
-    )
+        search.run(plan, partsOf(plan.sets), 0, undefined, limits)
+      },
+    }
   }
 
   /**
@@ -644,10 +659,13 @@ export function createBuildSearch(
     m: number,
     banned: ReadonlySet<string>,
     goal: BuildGoal
-  ) {
+  ): BuildPlans {
     const { rules, sets } = members[m]
-    const { d, dirs, pools, readCounts, claim, rootBound, hopeful, runAll } =
-      setup(m, banned, goal)
+    const { d, dirs, pools, readCounts, claim, rootBound, ...search } = setup(
+      m,
+      banned,
+      goal
+    )
     const inputOf = new Map(readCounts.map(({ set, input }) => [set, input]))
     const hasBonus = (set: string, pieces: number) =>
       inputOf.has(set) && levelOf(pieces) > 0
@@ -739,63 +757,74 @@ export function createBuildSearch(
           ...rangeOf(taken, d),
         }
       })
-    const plans: Plan[] = []
-    for (const split of SPLITS) {
-      const singles = split.filter((slots) => slots.length === 1).length
-      if (!rules.rainbow.has(singles)) continue
-      let choices: (string | undefined)[][] = [[]]
-      for (const { length } of split)
-        choices = choices.flatMap((named) => [
-          ...(length < NAMED ? [[...named, undefined]] : []),
-          ...sets
-            .filter(
-              (set) =>
-                rules.allowed(set).has(length) &&
-                (length >= NAMED || hasBonus(set, length)) &&
-                !named.includes(set)
-            )
-            .map((set) => [...named, set]),
-        ])
-      for (const named of choices) {
-        const others = named.filter((set) => set === undefined).length
-        // named sets rule out more sets for the other groups
-        const parts = split
-          .flatMap((slots, g) => {
-            const set = named[g]
-            return set === undefined
-              ? [groupOf(slots, named.length)]
-              : slots.map((slot) => slotOf(set, slot))
-          })
-          .sort((a, b) => a.ids.length - b.ids.length)
-        if (!parts[0].ids.length) continue
-        const claims = named.flatMap((set, g) =>
-          set !== undefined && hasBonus(set, split[g].length)
-            ? [{ set, input: inputOf.get(set)!, pieces: split[g].length }]
-            : []
-        )
-        claim(claims)
-        const root = rootBound(parts)
-        if (!hopeful(root.bound)) continue
+    // named sets rule out more sets for the other groups
+    const partsOf = (split: number, named: Plan['sets']) =>
+      SPLITS[split]
+        .flatMap((slots, g) => {
+          const set = named[g]
+          return set === undefined
+            ? [groupOf(slots, named.length)]
+            : slots.map((slot) => slotOf(set, slot))
+        })
+        .sort((a, b) => a.ids.length - b.ids.length)
+    function plans() {
+      const plans: Plan[] = []
+      SPLITS.forEach((groups, split) => {
+        const singles = groups.filter((slots) => slots.length === 1).length
+        if (!rules.rainbow.has(singles)) return
+        let choices: (string | undefined)[][] = [[]]
+        for (const { length } of groups)
+          choices = choices.flatMap((named) => [
+            ...(length < NAMED ? [[...named, undefined]] : []),
+            ...sets
+              .filter(
+                (set) =>
+                  rules.allowed(set).has(length) &&
+                  (length >= NAMED || hasBonus(set, length)) &&
+                  !named.includes(set)
+              )
+              .map((set) => [...named, set]),
+          ])
+        for (const named of choices) {
+          const parts = partsOf(split, named)
+          if (!parts[0].ids.length) continue
+          const claims = named.flatMap((set, g) =>
+            set !== undefined && hasBonus(set, groups[g].length)
+              ? [{ set, input: inputOf.get(set)!, pieces: groups[g].length }]
+              : []
+          )
+          claim(claims)
+          const root = rootBound(parts)
+          if (search.hopeful(root.bound))
+            plans.push({ claims, split, sets: named, ...root })
+        }
+      })
+      return search.best(plans)
+    }
+    return {
+      plans,
+      run(plan) {
         const mask = new Int32Array(words)
-        if (others)
-          for (const set of named)
+        if (plan.sets.includes(undefined))
+          for (const set of plan.sets)
             if (set !== undefined)
               maskOf.get(set)!.forEach((x, w) => {
                 mask[w] |= x
               })
-        plans.push({ claims, parts, mask, ...root })
-      }
+        const parts = partsOf(plan.split!, plan.sets)
+        search.run(plan, parts, words, mask, new Map())
+      },
     }
-    runAll(plans, words, () => new Map())
   }
 
   return function explore(
     m: number,
     banned: ReadonlySet<string>,
     goal: BuildGoal
-  ): void {
-    if (members[m].ruled) exploreGroups(m, banned, goal)
-    else exploreFree(m, banned, goal)
+  ): BuildPlans {
+    return members[m].ruled
+      ? exploreGroups(m, banned, goal)
+      : exploreFree(m, banned, goal)
   }
 }
 

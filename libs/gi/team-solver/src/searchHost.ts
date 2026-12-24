@@ -1,4 +1,8 @@
-import { createFrontSearch } from './frontSearch.js'
+import {
+  createFrontSearch,
+  type FrontPoint,
+  type FrontWork,
+} from './frontSearch.js'
 import { createLocalSearch, type LocalScore } from './localSearch.js'
 import { createTeamModel, type TeamModel } from './model.js'
 import {
@@ -12,8 +16,15 @@ import { runStart } from './starts.js'
 export type SearchCommand =
   /** Must come first. */
   | { command: 'prepare'; problem: TeamProblem }
-  /** Look for the best team among whole builds until it is proven. */
-  | { command: 'fronts'; record?: number }
+  /**
+   * Look for the best team among whole builds until it is proven. With `share`
+   * the work that takes long is given away, and `results` must follow.
+   */
+  | { command: 'fronts'; record?: number; share: boolean }
+  /** The results of shared work; without them the search gives up. */
+  | { command: 'results'; builds?: FrontPoint[] }
+  /** Do a part of shared work. */
+  | { command: 'work'; id: number; work: FrontWork; record?: number }
   /** The objective of a new best team, for the thread searching fronts. */
   | { command: 'record'; objective: number }
   /** Run one start of the local search to its end. */
@@ -25,6 +36,10 @@ export type SearchReply =
   | { reply: 'team'; team: Team; value: TeamValue }
   /** No team that the front search has not seen yet exceeds this. */
   | { reply: 'limit'; limit: number }
+  /** Work of the front search that others can do. */
+  | { reply: 'share'; work: FrontWork }
+  /** Without `builds`: there are too many. */
+  | { reply: 'workDone'; id: number; builds?: FrontPoint[] }
   /** `proven`: no team beats the best one; otherwise the search gave up. */
   | { reply: 'frontsDone'; proven: boolean }
   /** The start ended in `value`, or found no team. */
@@ -36,11 +51,19 @@ export type SearchReply =
  * and how often it reports its limit.
  */
 const PAUSE_MS = 250
+/** A front that takes longer than this is worth sharing. */
+const SHARE_AFTER_MS = 50
 
 /** The search side of a worker, separate from `self` so tests can host it. */
-export function createSearchHost(post: (reply: SearchReply) => void) {
+export function createSearchHost(
+  post: (reply: SearchReply) => void,
+  shareAfterMs = SHARE_AFTER_MS
+) {
   let model: TeamModel | undefined
   let local: ReturnType<typeof createLocalSearch> | undefined
+  let fronts: ReturnType<typeof createFrontSearch> | undefined
+  /** Called with the results of the work that was given away. */
+  let resume: ((builds: FrontPoint[] | undefined) => void) | undefined
   /** Objective to beat for the front search. */
   let record: number | undefined
   const raise = (value: number | undefined) => {
@@ -71,29 +94,51 @@ export function createSearchHost(post: (reply: SearchReply) => void) {
   }
 
   /** True when the record is proven, false if the fronts cannot decide. */
-  async function searchFronts(model: TeamModel): Promise<boolean> {
-    const search = createFrontSearch(model)
-    if (!search) return false
+  async function searchFronts(
+    model: TeamModel,
+    share: boolean
+  ): Promise<boolean> {
+    fronts ??= createFrontSearch(model)
+    if (!fronts) return false
+    const steps = fronts.search({
+      record: () => record,
+      ...(share && { shareAfterMs }),
+      onTeam: (team) => {
+        if (valueOfTeam(model, team).objective <= record!) return
+        raise(offer(model, team)?.objective)
+      },
+    })
     let paused = performance.now()
-    try {
-      for (const limit of search({
-        record: () => record,
-        onTeam: (team) => {
-          if (valueOfTeam(model, team).objective <= record!) return
-          raise(offer(model, team)?.objective)
-        },
-      })) {
-        if (performance.now() - paused < PAUSE_MS) continue
-        if (limit !== undefined && Number.isFinite(limit))
-          post({ reply: 'limit', limit })
+    let step = steps.next()
+    while (!step.done) {
+      const { value } = step
+      if (typeof value === 'object') {
+        const results = new Promise<FrontPoint[] | undefined>((resolve) => {
+          resume = resolve
+        })
+        post({ reply: 'share', work: value })
+        const builds = await results
+        if (!builds) return false
+        step = steps.next(builds)
+        continue
+      }
+      if (performance.now() - paused >= PAUSE_MS) {
+        if (value !== undefined && Number.isFinite(value))
+          post({ reply: 'limit', limit: value })
         // lets a message with a new record in
         await new Promise((resolve) => setTimeout(resolve, 0))
         paused = performance.now()
       }
-      return true
+      step = steps.next()
+    }
+    return true
+  }
+  /** The result, or undefined if there are more builds than can be compared. */
+  async function unlessTooMany<T>(run: () => T | Promise<T>) {
+    try {
+      return await run()
     } catch (error) {
-      // more builds than can be compared
-      if (error instanceof RangeError) return false
+      if (error instanceof RangeError) return undefined
       throw error
     }
   }
@@ -112,8 +157,25 @@ export function createSearchHost(post: (reply: SearchReply) => void) {
         return
       case 'fronts':
         raise(data.record)
-        post({ reply: 'frontsDone', proven: await searchFronts(current) })
+        post({
+          reply: 'frontsDone',
+          proven:
+            (await unlessTooMany(() => searchFronts(current, data.share))) ??
+            false,
+        })
         return
+      case 'results':
+        resume?.(data.builds)
+        return
+      case 'work': {
+        raise(data.record)
+        fronts ??= createFrontSearch(current)
+        const builds = await unlessTooMany(() =>
+          fronts!.work(data.work, () => record)
+        )
+        post({ reply: 'workDone', id: data.id, builds })
+        return
+      }
       case 'start': {
         local ??= createLocalSearch(current)
         const value = await runStart(

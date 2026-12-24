@@ -12,7 +12,8 @@ import {
 
 /** A worker on this thread. `intercept` may change or drop its replies. */
 function hostedWorker(
-  intercept: (reply: SearchReply) => SearchReply | undefined = (reply) => reply
+  intercept: (reply: SearchReply) => SearchReply | undefined = (reply) => reply,
+  shareAfterMs?: number
 ): SearchPort {
   let ended = false
   const port: SearchPort = {
@@ -29,7 +30,7 @@ function hostedWorker(
   const handle = createSearchHost((reply) => {
     const data = intercept(structuredClone(reply))
     if (data && !ended) port.onmessage?.({ data } as MessageEvent<SearchReply>)
-  })
+  }, shareAfterMs)
   return port
 }
 
@@ -97,6 +98,46 @@ describe('solving a team', () => {
       }
     }
     expect(solved).toBeGreaterThan(6)
+  })
+
+  it('shares the work of the fronts among all threads', async () => {
+    const parts = [0, 0, 0]
+    for (let seed = 1; seed <= 6; seed++) {
+      const { problem, verify, best, count } = setup(seed * 7919)
+      let id = 0
+      const { last } = await solve(problem, {
+        verify,
+        threads: 3,
+        createWorker: () => {
+          const own = id++
+          return hostedWorker((reply) => {
+            if (reply.reply === 'workDone') parts[own]++
+            return reply
+          }, 0)
+        },
+      })
+      expect(last.status).toBe('proven')
+      if (count) expect(last.best!.value.objective).toBeCloseTo(best, 6)
+    }
+    for (const count of parts) expect(count).toBeGreaterThan(10)
+  })
+
+  it('gives up when a part of the work is too much', async () => {
+    let failed = 0
+    const { last } = await solve(problem, {
+      verify,
+      threads: 3,
+      createWorker: () =>
+        hostedWorker(
+          (reply) =>
+            reply.reply === 'workDone' && !failed++
+              ? { reply: 'workDone', id: reply.id }
+              : reply,
+          0
+        ),
+    })
+    expect(last.status).toBe('unproven')
+    expect(last.best).toBeDefined()
   })
 
   it('proves that no team reaches a minimum', async () => {

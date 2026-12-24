@@ -6,7 +6,11 @@ import {
   compileIntervalTargets,
   improvementThreshold,
 } from './bounds.js'
-import { createBuildSearch } from './memberBuilds.js'
+import {
+  type BuildPlans,
+  createBuildSearch,
+  type Plan,
+} from './memberBuilds.js'
 import { outputKey, splitMemberOutputs } from './memberOutputs.js'
 import type { TeamModel } from './model.js'
 import { inputDirections } from './monotonicity.js'
@@ -14,7 +18,7 @@ import { paretoRows } from './pareto.js'
 import type { Team } from './problem.js'
 
 /** A build and what the targets read of it. */
-type FrontPoint = { ids: string[]; out: Float64Array }
+export type FrontPoint = { ids: string[]; out: Float64Array }
 /** A binary tree over a front; `lo` and `hi` enclose the points below. */
 type FrontTree = {
   lo: Float64Array
@@ -36,7 +40,17 @@ const FOUND_BUILDS = 50_000
  */
 const FRONT_LIMIT = 300_000
 
-type Range = { lo: Float64Array; hi: Float64Array }
+export type Range = { lo: Float64Array; hi: Float64Array }
+/**
+ * The search hands over control with a bound of all teams that are still open,
+ * with undefined, or with work to share. It then goes on with what `next` is
+ * given: the results of that work, from all threads that took a part of it.
+ */
+export type SearchSteps<T = void> = Generator<
+  number | undefined | FrontWork,
+  T,
+  FrontPoint[] | undefined
+>
 /** Every member's build, by its point on the front. */
 type Combination = { value: number; points: FrontPoint[] }
 
@@ -45,7 +59,19 @@ export type FrontSearchOptions = {
   record: () => number | undefined
   /** Called with every promising team; takes it if it is a new record. */
   onTeam: (team: Team) => void
+  /** After how long to give the rest of a front away, as `FrontWork`. */
+  shareAfterMs?: number
   log?: (message: string) => void
+}
+
+/** A part of the search for one front, for `FrontSearch.work`. */
+export type FrontWork = {
+  member: number
+  banned: ReadonlySet<string>
+  /** What the outputs of every member can be. */
+  ranges: readonly Range[]
+  beam?: number
+  plans: Plan[]
 }
 
 /**
@@ -164,6 +190,10 @@ export function createFrontSearch(model: TeamModel) {
     }
   }
 
+  function runAll({ plans, run }: BuildPlans) {
+    for (const plan of plans()) run(plan)
+  }
+
   /** Extremes of every output over the member's builds, where they matter. */
   function outputRange(m: number): Range {
     const lo = outLo.slice(offsets[m], offsets[m] + outputs[m].length)
@@ -190,22 +220,24 @@ export function createFrontSearch(model: TeamModel) {
         let best = Number.NEGATIVE_INFINITY
         // a good build first: without one to beat, nothing can be left out
         for (const beam of [BEAM, undefined])
-          explore(m, new Set(), {
-            beam,
-            linear,
-            directions: own.map((x) => (x === 2 ? 2 : sign * x)),
-            inputs: [...contributes[m]].filter((k) => own[k] !== 0),
-            upper: (a, b) => {
-              const out = values(a, b)
-              return sign === 1 ? out[1] : -out[0]
-            },
-            threshold: () => best,
-            found: (_, inputs) => {
-              const out = values(inputs, inputs)
-              const value = sign === 1 ? out[1] : -out[0]
-              if (!(value <= best)) best = value
-            },
-          })
+          runAll(
+            explore(m, new Set(), {
+              beam,
+              linear,
+              directions: own.map((x) => (x === 2 ? 2 : sign * x)),
+              inputs: [...contributes[m]].filter((k) => own[k] !== 0),
+              upper: (a, b) => {
+                const out = values(a, b)
+                return sign === 1 ? out[1] : -out[0]
+              },
+              threshold: () => best,
+              found: (_, inputs) => {
+                const out = values(inputs, inputs)
+                const value = sign === 1 ? out[1] : -out[0]
+                if (!(value <= best)) best = value
+              },
+            })
+          )
         // an unknown extreme: the first enclosure stays
         if (!Number.isFinite(best)) continue
         if (sign === 1) hi[i] = Math.min(hi[i], best)
@@ -216,17 +248,14 @@ export function createFrontSearch(model: TeamModel) {
   }
 
   /**
-   * The builds of m without the banned artifacts that can be part of a team
-   * above the threshold with the others in their ranges, and that no other
-   * such build beats in all outputs.
+   * The search for the builds of m without the banned artifacts that can be
+   * part of a team above the threshold with the others in their ranges, and
+   * that no other such build beats in all outputs.
    */
   function frontOf(
-    m: number,
-    banned: ReadonlySet<string>,
-    ranges: readonly Range[],
-    threshold: () => number,
-    beam?: number
-  ): FrontPoint[] {
+    { member: m, banned, ranges, beam }: Omit<FrontWork, 'plans'>,
+    threshold: () => number
+  ) {
     const size = outputs[m].length
     const lo = new Float64Array(total)
     const hi = new Float64Array(total)
@@ -258,7 +287,15 @@ export function createFrontSearch(model: TeamModel) {
     const mixedAt = new Float64Array(keys.length + total)
     mixedLo.set(lo, keys.length)
     mixedHi.set(hi, keys.length)
-    explore(m, banned, {
+    const add = (point: FrontPoint) => {
+      found.push(point)
+      if (found.length < room) return
+      compact()
+      if (found.length > FRONT_LIMIT)
+        throw new RangeError('Too many builds of a member to compare')
+      room = Math.max(FOUND_BUILDS, 2 * found.length)
+    }
+    const builds = explore(m, banned, {
       beam,
       linear: {
         targets: joint.length,
@@ -289,19 +326,20 @@ export function createFrontSearch(model: TeamModel) {
       threshold,
       found: (ids, inputs) => {
         const out = values(inputs, inputs)
-        found.push({
+        add({
           ids,
           out: Float64Array.from({ length: size }, (_, i) => out[2 * i]),
         })
-        if (found.length < room) return
-        compact()
-        if (found.length > FRONT_LIMIT)
-          throw new RangeError('Too many builds of a member to compare')
-        room = Math.max(FOUND_BUILDS, 2 * found.length)
       },
     })
-    compact()
-    return found
+    return {
+      ...builds,
+      add,
+      result() {
+        compact()
+        return found
+      },
+    }
   }
 
   function treeOf(m: number, points: readonly FrontPoint[]): FrontTree {
@@ -385,28 +423,47 @@ export function createFrontSearch(model: TeamModel) {
   /**
    * Search until the record is proven. Yields now and then, after a branch
    * with an upper bound of all teams still open; the caller may stop there.
+   * With `shareAfterMs` it also yields work that takes long, see `SearchSteps`.
    */
-  return function* search({
+  function* search({
     record,
     onTeam,
+    shareAfterMs = Number.POSITIVE_INFINITY,
     log,
-  }: FrontSearchOptions): Generator<number | undefined, void> {
-    const threshold = () => {
-      const objective = record()
-      return objective === undefined
-        ? Number.NEGATIVE_INFINITY
-        : improvementThreshold(objective)
-    }
+  }: FrontSearchOptions): SearchSteps {
+    const threshold = thresholdOf(record)
     const none: ReadonlySet<string>[] = outputs.map(() => new Set<string>())
     type Branch = { banned: typeof none; conflict: Conflict }
     /** Fronts of one search, computed when first needed. */
     function createBranches(ranges: readonly Range[], beam?: number) {
       const solved = new Map<string, FrontTree | undefined>()
-      function front(m: number, banned: ReadonlySet<string>) {
+      function* front(
+        m: number,
+        banned: ReadonlySet<string>
+      ): SearchSteps<FrontTree | undefined> {
         const key = `${m}|${[...banned].sort().join()}`
         if (!solved.has(key)) {
           const started = performance.now()
-          const points = frontOf(m, banned, ranges, threshold, beam)
+          const work = {
+            member: m,
+            banned,
+            ranges: ranges.map(({ lo, hi }) => ({ lo, hi })),
+            beam,
+          }
+          const front = frontOf(work, threshold)
+          const plans = front.plans()
+          let next = 0
+          while (next < plans.length) {
+            const late = performance.now() - started >= shareAfterMs
+            if (late && plans.length - next > 1) {
+              const rest = plans.slice(next)
+              for (const point of (yield { ...work, plans: rest }) ?? [])
+                front.add(point)
+              break
+            }
+            front.run(plans[next++])
+          }
+          const points = front.result()
           log?.(
             `${beam ? 'draft' : 'front'} ${key}: ${points.length} in ${Math.round(performance.now() - started)} ms`
           )
@@ -417,13 +474,13 @@ export function createFrontSearch(model: TeamModel) {
       const open = createHeap<Branch>()
       const seen = new Set<string>()
       /** Keep a part of the search, unless its best teams are all known. */
-      function add(banned: Branch['banned']) {
+      function* add(banned: Branch['banned']): SearchSteps {
         const key = banned.map((ids) => [...ids].sort().join()).join('|')
         if (seen.has(key)) return
         seen.add(key)
         const trees: FrontTree[] = []
         for (let m = 0; m < memberCount; m++) {
-          const tree = front(m, banned[m])
+          const tree = yield* front(m, banned[m])
           if (!tree) return
           trees.push(tree)
         }
@@ -438,14 +495,14 @@ export function createFrontSearch(model: TeamModel) {
         }
       }
       /** Split the most promising part; its bound, or undefined at the end. */
-      function step(): number | undefined {
+      function* step(): SearchSteps<number | undefined> {
         const top = open.pop()
         if (!top || top.value <= threshold()) return undefined
         log?.(`open ${open.size + 1}, limit ${top.value}`)
         const { banned, conflict } = top.item
         // Either this member does without the artifact, or all others do.
         for (const without of [true, false])
-          add(
+          yield* add(
             banned.map((ids, m) =>
               (m === conflict.member) === without
                 ? new Set([...ids, conflict.id])
@@ -465,10 +522,10 @@ export function createFrontSearch(model: TeamModel) {
     )
     // A weak record leaves out little, so look for a good team first.
     const draft = createBranches(box, DRAFT_BEAM)
-    draft.add(none)
+    yield* draft.add(none)
     yield undefined
     for (let i = 0; i < DRAFT_STEPS; i++) {
-      if (draft.step() === undefined) break
+      if ((yield* draft.step()) === undefined) break
       yield undefined
     }
 
@@ -481,22 +538,39 @@ export function createFrontSearch(model: TeamModel) {
       .map((_, m) => m)
       .sort((a, b) => candidates(a) - candidates(b))
     for (const m of order) {
-      const tree = exact.front(m, none[m])
+      const tree = yield* exact.front(m, none[m])
       if (!tree) return
       ranges[m] = tree
       yield undefined
     }
-    exact.add(none)
+    yield* exact.add(none)
     for (;;) {
-      const limit = exact.step()
+      const limit = yield* exact.step()
       if (limit === undefined) return
       yield limit
     }
   }
 
+  return {
+    search,
+    /** Does work that `search` gave away; `record` as in its options. */
+    work(work: FrontWork, record: () => number | undefined): FrontPoint[] {
+      const front = frontOf(work, thresholdOf(record))
+      for (const plan of work.plans) front.run(plan)
+      return front.result()
+    },
+  }
+
   function candidates(m: number) {
     return model.pools[m].reduce((sum, pool) => sum + pool.length, 0)
   }
+}
+
+const thresholdOf = (record: () => number | undefined) => () => {
+  const objective = record()
+  return objective === undefined
+    ? Number.NEGATIVE_INFINITY
+    : improvementThreshold(objective)
 }
 
 /** The nodes with some of the inputs replaced by other nodes. */

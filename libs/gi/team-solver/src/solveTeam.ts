@@ -1,4 +1,5 @@
 import { BOUND_TOLERANCE } from './bounds.js'
+import type { FrontPoint, FrontWork } from './frontSearch.js'
 import {
   reachesMinima,
   type Team,
@@ -48,6 +49,11 @@ export type TeamSearchOptions = {
 
 /** Starts run at once when only they are left. */
 const MAX_STARTS = 4
+/**
+ * Parts per thread that shared work is cut into: plans take very different
+ * times, so threads that are done early find more to do.
+ */
+const PARTS_PER_THREAD = 8
 const LIMIT_EVERY_MS = 500
 /** Without the fronts, the search ends when no better team shows up this long. */
 const QUIET_MS = 30_000
@@ -62,9 +68,10 @@ const createSearchWorker = (): SearchPort =>
 /**
  * Finds the best team and proves it, off this thread.
  *
- * One worker searches the fronts, which finds and proves the best team. With
- * another one, the local search runs beside it: it may have a first team
- * sooner, and a good team makes the fronts smaller. If the fronts give up,
+ * One worker searches the fronts, which finds and proves the best team. It
+ * gives the work that takes long to all threads. Another worker runs the local
+ * search beside it: it may have a first team sooner, and a good team makes the
+ * fronts smaller. If the fronts give up,
  * several starts of the local search have the last word, until they agree or
  * find nothing better for a while.
  *
@@ -104,7 +111,13 @@ export async function* solveTeam(
 
   const workers: SearchPort[] = []
   /** What each worker is doing; undefined once it is free. */
-  const jobs: ('prepare' | 'fronts' | 'start' | undefined)[] = []
+  const jobs: ('prepare' | 'fronts' | 'work' | 'start' | undefined)[] = []
+  /** Work that the front search waits for. */
+  let shared:
+    | { parts: FrontWork[]; left: number; builds: FrontPoint[] }
+    | undefined
+  /** Tells parts of the current work from those of work that was given up. */
+  let sharedId = 0
   function launch() {
     const id = workers.length
     const worker = createWorker()
@@ -123,21 +136,38 @@ export async function* solveTeam(
   }
   /** Gives the free workers something to do and starts those needed. */
   function assign() {
+    const record = best?.value.objective
+    let running = jobs.filter((job) => job === 'start').length
+    const wantsStart = () =>
+      !starts.done &&
+      running < (fronts === 'searching' ? Math.min(1, threads - 1) : MAX_STARTS)
     jobs.forEach((job, id) => {
       if (job) return
-      if (!id && fronts === 'searching') {
+      if (!id && fronts === 'searching' && !shared) {
         jobs[id] = 'fronts'
-        workers[id].postMessage({
-          command: 'fronts',
-          record: best?.value.objective,
-        })
-      } else if (!starts.done) {
+        const share = threads > 1
+        workers[id].postMessage({ command: 'fronts', record, share })
+      } else if (shared?.parts.length) {
+        jobs[id] = 'work'
+        const work = shared.parts.shift()!
+        workers[id].postMessage({ command: 'work', id: sharedId, work, record })
+      } else if ((id || fronts !== 'searching') && wantsStart()) {
+        running++
         jobs[id] = 'start'
         workers[id].postMessage({ command: 'start', seed: seed++ })
       }
     })
-    const wanted = Math.min(threads, fronts === 'searching' ? 2 : MAX_STARTS)
-    while (workers.length < wanted && !starts.done) launch()
+    const preparing = jobs.filter((job) => job === 'prepare').length
+    const wanted =
+      (shared?.parts.length ?? 0) + (wantsStart() ? 1 : 0) - preparing
+    for (let i = 0; i < wanted && workers.length < threads; i++) launch()
+  }
+  /** The front search goes on with what became of the work it gave away. */
+  function finishShared(builds: FrontPoint[] | undefined) {
+    shared = undefined
+    sharedId++
+    jobs[0] = 'fronts'
+    workers[0].postMessage({ command: 'results', builds })
   }
   function receive(from: number, reply: SearchReply) {
     switch (reply.reply) {
@@ -153,6 +183,26 @@ export async function* solveTeam(
       }
       case 'limit':
         limit = Math.min(limit, reply.limit)
+        return
+      case 'share': {
+        const { plans, ...work } = reply.work
+        const count = Math.min(plans.length, threads * PARTS_PER_THREAD)
+        const parts = Array.from({ length: count }, (_, i) => ({
+          ...work,
+          plans: plans.filter((_, k) => k % count === i),
+        }))
+        shared = { parts, left: count, builds: [] }
+        // until then this worker takes a part like the others
+        jobs[from] = undefined
+        return
+      }
+      case 'workDone':
+        // the front search may have gone on in this worker already
+        if (jobs[from] === 'work') jobs[from] = undefined
+        if (!shared || reply.id !== sharedId) return
+        if (!reply.builds) return finishShared(undefined)
+        for (const build of reply.builds) shared.builds.push(build)
+        if (!--shared.left) finishShared(shared.builds)
         return
       case 'startDone':
         starts.finish(reply.value)
@@ -175,7 +225,7 @@ export async function* solveTeam(
     if (!exact || !agrees(exact, value) || !reaches(exact))
       throw new Error('The calculator disagrees with the folded targets')
     best = { team, value: exact }
-    if (jobs[0] === 'fronts')
+    if (fronts === 'searching' && jobs[0] !== 'prepare')
       workers[0].postMessage({ command: 'record', objective: exact.objective })
     return true
   }
