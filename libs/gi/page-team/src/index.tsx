@@ -3,13 +3,11 @@ import { colorToRgbaString, hexToColor } from '@genshin-optimizer/common/util'
 import type { CharacterKey } from '@genshin-optimizer/gi/consts'
 import { charKeyToLocGenderedCharKey } from '@genshin-optimizer/gi/consts'
 import type { GeneratedBuild } from '@genshin-optimizer/gi/db'
-import type {
-  CharacterContextObj,
-  TeamCharacterContextObj,
-} from '@genshin-optimizer/gi/db-ui'
+import type { CharacterContextObj } from '@genshin-optimizer/gi/db-ui'
 import {
   CharacterContext,
   TeamCharacterContext,
+  type TeamCharacterContextObj,
   useBuildTc,
   useCharacter,
   useDatabase,
@@ -19,11 +17,11 @@ import {
 } from '@genshin-optimizer/gi/db-ui'
 import { getCharEle } from '@genshin-optimizer/gi/stats'
 import {
-  DataContext,
   type ChartData,
+  DataContext,
+  type dataContextObj,
   FormulaDataWrapper,
   GraphContext,
-  type dataContextObj,
   type GraphContextObj,
   OptTargetWrapper,
   SillyContext,
@@ -51,7 +49,6 @@ import type { BuildTcContexObj, SetBuildTcAction } from './BuildTcContext'
 import { BuildTcContext } from './BuildTcContext'
 import Content from './CharacterDisplay/Content'
 import TeamCharacterSelector from './TeamCharacterSelector'
-import TeamOptimize from './TeamOptimize'
 import TeamSetting from './TeamSetting'
 
 export default function PageTeam() {
@@ -91,31 +88,35 @@ function Page({ teamId }: { teamId: string }) {
 
   const team = useTeam(teamId)!
   const { loadoutData } = team
-  // use the current URL as the "source of truth" for tab, characterKey, and characterTab.
-  const tab =
-    useMatch({ path: '/teams/:teamId/:tab', end: false })?.params.tab ?? ''
-  const characterTab = useMatch({
-    path: '/teams/:teamId/:characterKey/:characterTab',
-  })?.params.characterTab
+  // use the current URL as the "source of truth" for characterKey and tab.
+  const {
+    params: { characterKey: characterKeyRaw },
+  } = useMatch({ path: '/teams/:teamId/:characterKey', end: false }) ?? {
+    params: {},
+  }
+  const {
+    params: { tab },
+  } = useMatch({ path: '/teams/:teamId/:characterKey/:tab' }) ?? {
+    params: {},
+  }
 
   // validate characterKey
   const loadoutDatum = useMemo(() => {
     const loadoutDatum = loadoutData.find(
       (loadoutDatum) =>
         loadoutDatum?.teamCharId &&
-        database.teamChars.get(loadoutDatum.teamCharId)?.key === tab
+        database.teamChars.get(loadoutDatum.teamCharId)?.key === characterKeyRaw
     )
 
     return loadoutDatum
-  }, [loadoutData, database.teamChars, tab])
+  }, [loadoutData, database.teamChars, characterKeyRaw])
 
   useEffect(() => {
     window.scrollTo({ top: 0 })
   }, [])
   useEffect(() => {
-    if (!loadoutDatum && !['optimize', ''].includes(tab))
-      navigate('', { replace: true })
-  }, [loadoutDatum, navigate, tab])
+    if (!loadoutDatum) navigate('', { replace: true })
+  }, [loadoutDatum, navigate])
 
   const teamCharId = loadoutDatum?.teamCharId
   const characterKey = database.teamChars.get(teamCharId)?.key
@@ -140,15 +141,15 @@ function Page({ teamId }: { teamId: string }) {
             }:${charKeyToLocGenderedCharKey(characterKey, gender)}`
           )
         : t('page_team:teamSettings.tab.team')
-      const tabName = characterTab
-        ? t(`page_character:tabs.${characterTab}`)
+      const tabName = tab
+        ? t(`page_character:tabs.${tab}`)
         : characterKey
           ? t('page_character:tabs.setting')
-          : characterTab
+          : tab
       return tabName
         ? `${team.name} - ${charName} - ${tabName}`
         : `${team.name} - ${charName}`
-    }, [t, team.name, silly, characterKey, gender, characterTab])
+    }, [t, team.name, silly, characterKey, gender, tab])
   )
 
   const teamCharacterContextValue: TeamCharacterContextObj | undefined =
@@ -181,9 +182,8 @@ function Page({ teamId }: { teamId: string }) {
       <CardThemed>
         <TeamCharacterSelector
           teamId={teamId}
-          tab={tab}
           characterKey={characterKey}
-          characterTab={characterTab}
+          tab={tab}
         />
         <Box
           sx={(theme) => {
@@ -198,45 +198,34 @@ function Page({ teamId }: { teamId: string }) {
             }
           }}
         >
-          <Routes>
-            <Route
-              path=""
-              element={<TeamSetting teamId={teamId} teamData={teamData} />}
-            />
-            <Route path="optimize" element={<TeamOptimize teamId={teamId} />} />
-            <Route
-              path="*"
-              element={
-                teamCharacterContextValue && dataContextValue ? (
-                  <TeamCharacterContext.Provider
-                    value={teamCharacterContextValue}
+          {teamCharacterContextValue ? (
+            dataContextValue ? (
+              <TeamCharacterContext.Provider value={teamCharacterContextValue}>
+                <DataContext.Provider value={dataContextValue}>
+                  <Box
+                    sx={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 1,
+                      p: 1,
+                    }}
                   >
-                    <DataContext.Provider value={dataContextValue}>
-                      <Box
-                        sx={{
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: 1,
-                          p: 1,
-                        }}
-                      >
-                        <InnerContent characterTab={characterTab} />
-                      </Box>
-                    </DataContext.Provider>
-                  </TeamCharacterContext.Provider>
-                ) : (
-                  fallback
-                )
-              }
-            />
-          </Routes>
+                    <InnerContent tab={tab} />
+                  </Box>
+                </DataContext.Provider>
+              </TeamCharacterContext.Provider>
+            ) : (
+              fallback
+            )
+          ) : (
+            <TeamSetting teamId={teamId} teamData={teamData} />
+          )}
         </Box>
       </CardThemed>
     </Box>
   )
 }
-
-function InnerContent({ characterTab }: { characterTab?: string }) {
+function InnerContent({ tab }: { tab?: string }) {
   const database = useDatabase()
   const {
     teamCharId,
@@ -313,7 +302,7 @@ function InnerContent({ characterTab }: { characterTab?: string }) {
                     element={
                       <Content
                         key={`${characterKey}${loadoutDatum.teamCharId}${loadoutDatum.buildType === 'tc' ? loadoutDatum.buildTcId : loadoutDatum.buildId}`}
-                        tab={characterTab}
+                        tab={tab}
                       />
                     }
                   />
