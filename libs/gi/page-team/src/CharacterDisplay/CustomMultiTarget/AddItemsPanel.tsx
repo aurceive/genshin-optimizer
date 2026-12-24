@@ -214,7 +214,7 @@ export default function AddItemsPanel({
       sx={{
         boxShadow: '0 0 10px black',
         position: 'sticky',
-        top: `10px`,
+        top: '10px',
         zIndex: 1000,
       }}
     >

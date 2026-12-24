@@ -3,7 +3,7 @@ name: Build Somnia
 on:
   push:
     branches:
-      - master
+      - main
   pull_request:
     paths-ignore:
       - 'apps/frontend/**'
@@ -80,7 +80,7 @@ jobs:
           NX_DAEMON: false
       - name: echos
         run: |
-          if [[ "${{ github.ref }}" == "refs/heads/master" ]]; then
+          if [[ "${{ github.ref }}" == "refs/heads/main" ]]; then
             echo "somnia-prod" > environment
           else
             echo "somnia-test" > environment

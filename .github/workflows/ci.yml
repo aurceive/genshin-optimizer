@@ -6,10 +6,10 @@ permissions:
 on:
   push:
     branches:
-      - master
+      - main
   pull_request:
     branches:
-      - master
+      - main
 
 jobs:
   lint:
@@ -62,12 +62,12 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ github.sha }} # Force checking of the whole repo when running on pushes to master
+          ref: ${{ github.sha }} # Force checking of the whole repo when running on pushes to main
           fetch-depth: 0
-      - name: Fetch master
+      - name: Fetch main
         if: ${{ github.event_name == 'pull_request' }}
         run: |
-          git fetch --no-tags --no-recurse-submodules --filter=blob:none origin +master:refs/heads/master
+          git fetch --no-tags --no-recurse-submodules --filter=blob:none origin +main:refs/heads/main
       - uses: actions/setup-node@v6
         with:
           node-version-file: '.nvmrc'
