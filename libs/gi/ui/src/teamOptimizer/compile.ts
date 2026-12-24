@@ -1,0 +1,122 @@
+import {
+  allArtifactSetKeys,
+  allMainStatKeys,
+  allSubstatKeys,
+} from '@genshin-optimizer/gi/consts'
+import type {
+  ArtCharDatabase,
+  ICachedArtifact,
+  TeamTargetSpec,
+} from '@genshin-optimizer/gi/db'
+import type { Data, NumNode, OptNode } from '@genshin-optimizer/gi/wr'
+import { dataObjForArtifact, dynRead, optimize } from '@genshin-optimizer/gi/wr'
+import { getTeamDataCalc } from '../hooks/useTeamData'
+import { teamExpressionNode } from './expression'
+import { resolveTeamTargetSpec, type TeamTarget } from './target'
+
+const statKeys = [...new Set([...allMainStatKeys, ...allSubstatKeys])]
+
+/** The input that sums up a stat, or counts a set, over a member's build. */
+export function artifactInputKey(
+  teamCharId: string,
+  kind: 'art' | 'artSet',
+  key: string
+): string {
+  return JSON.stringify([teamCharId, kind, key])
+}
+
+/** What an artifact adds to the inputs of a member, by their keys. */
+export function artifactInputs(
+  teamCharId: string,
+  artifact: ICachedArtifact
+): [key: string, value: number][] {
+  const { art, artSet } = dataObjForArtifact(artifact)
+  return (['art', 'artSet'] as const).flatMap((kind) =>
+    Object.entries((kind === 'art' ? art : artSet) ?? {}).flatMap(
+      ([key, node]): [string, number][] => {
+        // artifact data also holds things that no build sums up
+        if (kind === 'art' && !statKeys.includes(key as never)) return []
+        if (
+          !node ||
+          !('operation' in node) ||
+          node.operation !== 'const' ||
+          typeof node.value !== 'number'
+        )
+          throw new Error(`Unexpected artifact contribution ${kind}.${key}`)
+        return [[artifactInputKey(teamCharId, kind, key), node.value]]
+      }
+    )
+  )
+}
+
+/**
+ * Fold team targets until they read nothing but sums over each member's
+ * artifacts, by `artifactInputKey`: with symbolic artifacts in place of the real
+ * ones, the calculator's own formulas go through `optimize`, as they do in the
+ * single optimizer.
+ */
+export function compileTeamTargets(
+  database: ArtCharDatabase,
+  teamId: string,
+  targets: readonly TeamTargetSpec[]
+): OptNode[] {
+  const team = database.teams.get(teamId)
+  if (!team) throw new Error('Missing team')
+  const override: Record<string, { art: Data }> = {}
+  for (const loadout of team.loadoutData) {
+    if (!loadout) throw new Error('Incomplete team')
+    const id = loadout.teamCharId
+    const art: Record<string, NumNode> = {}
+    const artSet: Record<string, NumNode> = {}
+    // every stat key an artifact can contribute (see artifactInputs)
+    for (const key of statKeys)
+      art[key] = dynRead(artifactInputKey(id, 'art', key))
+    for (const key of allArtifactSetKeys)
+      artSet[key] = dynRead(artifactInputKey(id, 'artSet', key))
+    override[id] = { art: { art, artSet } as unknown as Data }
+  }
+  const members = team.loadoutData.map((loadout) => ({
+    teamCharId: loadout!.teamCharId,
+    characterKey: database.teamChars.get(loadout!.teamCharId)!.key as string,
+  }))
+  const leafNodes = new Map<string, OptNode>()
+  const leafNode = ({ teamCharId, customTarget }: TeamTarget): OptNode => {
+    const key = JSON.stringify([teamCharId, customTarget])
+    if (!leafNodes.has(key))
+      leafNodes.set(key, compileMemberTarget(teamCharId, customTarget))
+    return leafNodes.get(key)!
+  }
+  const nodes = targets.map((spec) => {
+    const { leaves, expression } = resolveTeamTargetSpec(spec, members)
+    if (!expression) return leafNode(leaves[0])
+    const node = teamExpressionNode(expression, (character, customTarget) =>
+      leafNode({
+        teamCharId: members.find((m) => m.characterKey === character)!
+          .teamCharId,
+        customTarget,
+      })
+    )
+    const [opt] = optimize([node], {}, ({ path: [p] }) => p !== 'dyn')
+    return opt
+  })
+  function compileMemberTarget(teamCharId: string, customTarget: string) {
+    const member = database.teamChars.get(teamCharId)!
+    const index = member.customMultiTargets.findIndex(
+      (t) => t.name === customTarget
+    )
+    if (index < 0)
+      throw new Error(`Unknown custom target ${customTarget} of ${member.key}`)
+    const calc = getTeamDataCalc(
+      database,
+      teamId,
+      database.gender,
+      teamCharId,
+      0,
+      override
+    )![member.key]!.target
+    const node = calc.data[0].display!['custom']![index] as NumNode
+    const [opt] = optimize([node], calc.data[0], ({ path: [p] }) => p !== 'dyn')
+    return opt
+  }
+  return nodes
+}

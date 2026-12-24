@@ -1,0 +1,157 @@
+import type { ArtifactSetKey } from '@genshin-optimizer/gi/consts'
+import { allArtifactSlotKeys } from '@genshin-optimizer/gi/consts'
+import type { ArtCharDatabase } from '@genshin-optimizer/gi/db'
+import type { TeamProblem } from '@genshin-optimizer/gi/team-solver'
+import { optimize, precompute } from '@genshin-optimizer/gi/wr'
+import type { TeamAssignment } from './evaluator'
+import { hostedWorker, teamFixture } from './fixture.test-util'
+import { createTeamProblem, TeamTargetValueError } from './problem'
+import { searchTeam, type TeamSearchProgress } from './searchTeam'
+
+const sum = {
+  expression: '[Mitya: dmg] + 2 * [Odette: dmg] * [Sucrose: dmg]',
+}
+
+/** Spare artifacts of several sets with all kinds of stats. */
+function addArtifacts(db: ArtCharDatabase, perSlot: number) {
+  const sets: ArtifactSetKey[] = [
+    'WanderersTroupe',
+    'NoblesseOblige',
+    'EmblemOfSeveredFate',
+  ]
+  const mains = {
+    flower: ['hp'],
+    plume: ['atk'],
+    sands: ['atk_', 'eleMas', 'enerRech_'],
+    goblet: ['atk_', 'hydro_dmg_', 'electro_dmg_'],
+    circlet: ['critRate_', 'critDMG_', 'eleMas'],
+  } as const
+  const substats = ['critRate_', 'critDMG_', 'eleMas', 'atk_', 'hp_'] as const
+  for (const slotKey of allArtifactSlotKeys)
+    for (let i = 0; i < perSlot; i++) {
+      const mainStatKey = mains[slotKey][i % mains[slotKey].length]
+      db.arts.new({
+        setKey: sets[i % sets.length],
+        slotKey,
+        rarity: 5,
+        level: 20,
+        mainStatKey,
+        substats: substats
+          .filter((key) => key !== mainStatKey)
+          .slice(i % 2, (i % 2) + 3)
+          .map((key, k) => ({
+            key,
+            value: key === 'eleMas' ? 16 + 3 * i : 4 + ((i + k) % 5),
+          })),
+        location: '',
+        lock: false,
+      })
+    }
+}
+
+function valuesOf(problem: TeamProblem, team: string[][]) {
+  const index = new Map(problem.inputs.map(({ key }, i) => [key, `${i}`]))
+  const values: Record<string, number> = {}
+  team.forEach((ids, m) => {
+    ids.forEach((id, slot) => {
+      const artifact = problem.members[m].slots[slot].find((a) => a.id === id)!
+      for (const [input, value] of artifact.values)
+        values[input] = (values[input] ?? 0) + value
+    })
+  })
+  const compute = precompute(
+    optimize(problem.targets as never, {}),
+    {},
+    ({ path }) => index.get(path[1])!,
+    1
+  )
+  return compute([{ values }] as const)
+}
+
+it('has the values of the calculator for any artifacts', () => {
+  const { db, ids, teamId } = teamFixture()
+  addArtifacts(db, 6)
+  const constraint = { teamCharId: ids[1], customTarget: 'dmg' }
+  const { problem, evaluator, toTeam } = createTeamProblem(db, teamId, sum, [
+    { target: constraint, minimum: 0 },
+  ])
+  expect(problem.members[0].slots.map((slot) => slot.length)).toEqual(
+    allArtifactSlotKeys.map(() => 10)
+  )
+  for (let sample = 0; sample < 12; sample++) {
+    const assignment: TeamAssignment = Object.fromEntries(
+      ids.map((id, m) => [
+        id,
+        allArtifactSlotKeys.map(
+          (slot, s) =>
+            evaluator.domains[id][slot][(3 * m + sample * (s + 1)) % 10].id
+        ),
+      ])
+    )
+    const exact = evaluator.evaluate(assignment, true)
+    const [objective, minimum] = valuesOf(problem, toTeam(assignment))
+    expect(objective / exact.objective).toBeCloseTo(1, 12)
+    expect(minimum / exact.constraints[0]).toBeCloseTo(1, 12)
+  }
+})
+
+it('takes the rules of the members with set filters', () => {
+  const { db, ids, teamId, target } = teamFixture()
+  db.optConfigs.set(db.teamChars.get(ids[0])!.optConfigId, {
+    artSetExclusion: { WanderersTroupe: [2], rainbow: [2, 4] },
+  })
+  const { problem } = createTeamProblem(db, teamId, target, [])
+  expect(problem.members.map(({ rules }) => rules)).toEqual([
+    { sets: { WanderersTroupe: [0, 1, 4, 5] }, rainbow: [0, 1] },
+    undefined,
+    undefined,
+    undefined,
+  ])
+})
+
+it('refuses a target without a value', () => {
+  const { db, teamId } = teamFixture()
+  const target = { expression: '[Mitya: dmg] / 0' }
+  expect(() => createTeamProblem(db, teamId, target, [])).toThrow(
+    TeamTargetValueError
+  )
+})
+
+it('searches the team as it was at the start', async () => {
+  const { db, teamId } = teamFixture()
+  addArtifacts(db, 6)
+  // members that want the same few artifacts would take long to settle
+  const sum = { expression: '[Mitya: dmg] + 2 * [Odette: dmg]' }
+  const search = async (start?: TeamAssignment, onEvent?: () => void) => {
+    const events: TeamSearchProgress[] = []
+    for await (const event of searchTeam(
+      db,
+      teamId,
+      { objective: sum, constraints: [] },
+      { createWorker: hostedWorker, start }
+    )) {
+      events.push(event)
+      onEvent?.()
+    }
+    return events
+  }
+  const events = await search()
+  const { status, best } = events.at(-1)!
+  expect(status).toBe('proven')
+  const { evaluator } = createTeamProblem(db, teamId, sum, [])
+  expect(evaluator.check(best!.assignment)).toEqual([])
+  expect(evaluator.evaluate(best!.assignment)).toEqual(best!.value)
+  expect(best!.value.objective).toBeGreaterThan(
+    evaluator.evaluate(evaluator.initial).objective
+  )
+
+  // the inventory changes while the search is running
+  const used = Object.values(best!.assignment).flat()
+  const again = await search(best!.assignment, () => {
+    for (const id of used) db.arts.remove(id)
+  })
+  expect(again[0].best).toEqual(best)
+  expect(again.at(-1)).toEqual(events.at(-1))
+  // builds with artifacts that are gone are no longer a start
+  expect((await search(best!.assignment))[0].best).toBeUndefined()
+})
