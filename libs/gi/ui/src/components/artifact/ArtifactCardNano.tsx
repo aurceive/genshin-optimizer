@@ -217,7 +217,7 @@ export function ArtifactCardNano({
     </ConditionalWrapper>
   )
 }
-function SubstatDisplay({
+export function SubstatDisplay({
   stat,
   isActiveStat = true,
 }: {

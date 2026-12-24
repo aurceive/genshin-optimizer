@@ -1,6 +1,7 @@
 export * from './ArtifactCard'
 export * from './ArtifactCardNano'
 export * from './ArtifactCardPico'
+export * from './ArtifactCardTile'
 export * from './ArtifactFilterDisplay'
 export * from './ArtifactLevelSlider'
 export * from './ArtifactRarityDropdown'
