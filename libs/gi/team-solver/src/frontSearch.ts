@@ -30,7 +30,9 @@ type FrontTree = {
 const BEAM = 30
 /** The same, and the parts to split, when only some good team is needed. */
 const DRAFT_BEAM = 100
-const DRAFT_STEPS = 50
+const DRAFT_STEPS = 200
+/** How far, relative to its bound, an unseen part is put behind others. */
+const DELAY = 1e-10
 
 /** Builds of a member collected before those that others beat are dropped. */
 const FOUND_BUILDS = 50_000
@@ -433,56 +435,82 @@ export function createFrontSearch(model: TeamModel) {
   }: FrontSearchOptions): SearchSteps {
     const threshold = thresholdOf(record)
     const none: ReadonlySet<string>[] = outputs.map(() => new Set<string>())
-    type Branch = { banned: typeof none; conflict: Conflict }
+    /** Teams without the banned artifacts; `conflict` once it was looked at. */
+    type Branch = { banned: typeof none; conflict?: Conflict }
+    type Front = {
+      banned: ReadonlySet<string>
+      tree?: FrontTree
+      /** All artifacts in its builds. */
+      used: ReadonlySet<string>
+    }
     /** Fronts of one search, computed when first needed. */
     function createBranches(ranges: readonly Range[], beam?: number) {
-      const solved = new Map<string, FrontTree | undefined>()
+      const solved: Front[][] = outputs.map(() => [])
+      /** How long the last front of each member took. */
+      const spent = outputs.map(() => 0)
+      /**
+       * A front that is also the one without the banned artifacts: every build
+       * it leaves out is no better than one of its own, which are still there.
+       */
+      const known = (m: number, banned: ReadonlySet<string>) =>
+        solved[m].find(
+          (front) =>
+            [...front.banned].every((id) => banned.has(id)) &&
+            ![...banned].some((id) => front.used.has(id))
+        )
+      const costOf = (banned: Branch['banned']) =>
+        banned.map((ids, m) => (known(m, ids) ? 0 : spent[m] + 1))
       function* front(
         m: number,
         banned: ReadonlySet<string>
       ): SearchSteps<FrontTree | undefined> {
-        const key = `${m}|${[...banned].sort().join()}`
-        if (!solved.has(key)) {
-          const started = performance.now()
-          const work = {
-            member: m,
-            banned,
-            ranges: ranges.map(({ lo, hi }) => ({ lo, hi })),
-            beam,
-          }
-          const front = frontOf(work, threshold)
-          const plans = front.plans()
-          let next = 0
-          while (next < plans.length) {
-            const late = performance.now() - started >= shareAfterMs
-            if (late && plans.length - next > 1) {
-              const rest = plans.slice(next)
-              for (const point of (yield { ...work, plans: rest }) ?? [])
-                front.add(point)
-              break
-            }
-            front.run(plans[next++])
-          }
-          const points = front.result()
-          log?.(
-            `${beam ? 'draft' : 'front'} ${key}: ${points.length} in ${Math.round(performance.now() - started)} ms`
-          )
-          solved.set(key, points.length ? treeOf(m, points) : undefined)
+        const old = known(m, banned)
+        if (old) return old.tree
+        const started = performance.now()
+        const work = {
+          member: m,
+          banned,
+          ranges: ranges.map(({ lo, hi }) => ({ lo, hi })),
+          beam,
         }
-        return solved.get(key)
+        const front = frontOf(work, threshold)
+        const plans = front.plans()
+        let next = 0
+        while (next < plans.length) {
+          const late = performance.now() - started >= shareAfterMs
+          if (late && plans.length - next > 1) {
+            const rest = plans.slice(next)
+            for (const point of (yield { ...work, plans: rest }) ?? [])
+              front.add(point)
+            break
+          }
+          front.run(plans[next++])
+        }
+        const points = front.result()
+        const tree = points.length ? treeOf(m, points) : undefined
+        const used = new Set(points.flatMap(({ ids }) => ids))
+        solved[m].push({ banned, tree, used })
+        spent[m] = performance.now() - started
+        log?.(
+          `${beam ? 'draft' : 'front'} ${m}|${[...banned].join()}: ${points.length} in ${Math.round(spent[m])} ms`
+        )
+        return tree
       }
       const open = createHeap<Branch>()
       const seen = new Set<string>()
-      /** Keep a part of the search, unless its best teams are all known. */
+      /** Look at a part of the search, and keep it unless it is settled. */
       function* add(banned: Branch['banned']): SearchSteps {
         const key = banned.map((ids) => [...ids].sort().join()).join('|')
         if (seen.has(key)) return
         seen.add(key)
         const trees: FrontTree[] = []
-        for (let m = 0; m < memberCount; m++) {
+        // what is quick may show that there is no team
+        const cost = costOf(banned)
+        const order = cost.map((_, m) => m).sort((a, b) => cost[a] - cost[b])
+        for (const m of order) {
           const tree = yield* front(m, banned[m])
           if (!tree) return
-          trees.push(tree)
+          trees[m] = tree
         }
         for (const { value, points } of combinations(trees, threshold)) {
           const conflict = conflictOf(points)
@@ -494,22 +522,41 @@ export function createFrontSearch(model: TeamModel) {
           onTeam(points.map(({ ids }) => ids))
         }
       }
-      /** Split the most promising part; its bound, or undefined at the end. */
+      /** Look at the most promising part; its bound, or undefined at the end. */
       function* step(): SearchSteps<number | undefined> {
-        const top = open.pop()
-        if (!top || top.value <= threshold()) return undefined
-        log?.(`open ${open.size + 1}, limit ${top.value}`)
-        const { banned, conflict } = top.item
+        let top = open.pop()
+        // parts are not quite in the order of their bounds
+        while (top && top.value <= threshold()) top = open.pop()
+        if (!top) return undefined
+        const { value, item } = top
+        const { banned, conflict } = item
+        log?.(`open ${open.size + 1}, limit ${value}`)
+        if (!conflict) {
+          yield* add(banned)
+          return value
+        }
         // Either this member does without the artifact, or all others do.
-        for (const without of [true, false])
-          yield* add(
-            banned.map((ids, m) =>
-              (m === conflict.member) === without
-                ? new Set([...ids, conflict.id])
-                : ids
-            )
+        const parts = [true, false].map((without) =>
+          banned.map((ids, m) =>
+            (m === conflict.member) === without
+              ? new Set([...ids, conflict.id])
+              : ids
           )
-        return top.value
+        )
+        // Often one of them hardly cares, and a team as good as the bound is
+        // found without computing the other's front again: that part waits.
+        const [a, b] = parts.map((part) =>
+          costOf(part).reduce((sum, x) => sum + x, 0)
+        )
+        if (b < a) parts.reverse()
+        parts.forEach((part, i) => {
+          open.push(
+            value,
+            { banned: part },
+            value - (i + 1) * DELAY * Math.abs(value)
+          )
+        })
+        return value
       }
       return { front, add, step }
     }
@@ -607,18 +654,18 @@ function conflictOf(points: readonly FrontPoint[]): Conflict | undefined {
   return undefined
 }
 
-/** A priority queue, the highest value first. */
+/** A priority queue: the highest priority first, by default the value. */
 function createHeap<T>() {
-  const heap: { value: number; item: T }[] = []
+  const heap: { value: number; item: T; priority: number }[] = []
   return {
     get size() {
       return heap.length
     },
-    push(value: number, item: T) {
-      let i = heap.push({ value, item }) - 1
+    push(value: number, item: T, priority = value) {
+      let i = heap.push({ value, item, priority }) - 1
       while (i) {
         const up = (i - 1) >> 1
-        if (heap[up].value >= heap[i].value) break
+        if (heap[up].priority >= heap[i].priority) break
         ;[heap[up], heap[i]] = [heap[i], heap[up]]
         i = up
       }
@@ -631,9 +678,12 @@ function createHeap<T>() {
       for (let i = 0; ; ) {
         let next = 2 * i + 1
         if (next >= heap.length) break
-        if (next + 1 < heap.length && heap[next + 1].value > heap[next].value)
+        if (
+          next + 1 < heap.length &&
+          heap[next + 1].priority > heap[next].priority
+        )
           next++
-        if (heap[i].value >= heap[next].value) break
+        if (heap[i].priority >= heap[next].priority) break
         ;[heap[next], heap[i]] = [heap[i], heap[next]]
         i = next
       }

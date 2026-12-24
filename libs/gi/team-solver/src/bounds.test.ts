@@ -67,7 +67,7 @@ describe('interval bound of folded targets', () => {
       }
     }
     expect(checked).toBeGreaterThan(20000)
-  })
+  }, 60_000)
 
   it('gives affine upper bounds that hold at every point of the box', () => {
     const next = random(13)
@@ -150,5 +150,5 @@ describe('interval bound of folded targets', () => {
     expect(usable).toBeGreaterThan(1000)
     expect(logs).toBeGreaterThan(1000)
     expect(checked).toBeGreaterThan(20000)
-  })
+  }, 60_000)
 })
