@@ -10,6 +10,7 @@ export type {
   TeamTargetSpec,
 } from './experiments/teamCandidate'
 export { runPersistedConstructiveTeamSearch } from './experiments/teamConstructivePersisted'
+export { setsAllowed } from './experiments/teamExactProof'
 export {
   parseTeamExpression,
   TeamExpressionError,

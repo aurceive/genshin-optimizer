@@ -86,11 +86,11 @@
     "input": {
       "emptySlot": "no artifact of some slot passes their filters, so no team can be built.",
       "shared": "Exclusions of any member apply to the whole team (excluded artifacts: {{artifacts}}, excluded owners: {{characters}}).",
-      "filters_one": "Artifact filters: {{count}} artifact",
-      "filters_other": "Artifact filters: {{count}} artifacts",
       "statMinimums": "The minimum stats of this character are not used by the team search. Add a team target and a constraint instead.",
       "assumedLevel_one": "{{count}} artifact is below the assumed level. The team search counts it at its current level.",
-      "assumedLevel_other": "{{count}} artifacts are below the assumed level. The team search counts them at their current level."
+      "assumedLevel_other": "{{count}} artifacts are below the assumed level. The team search counts them at their current level.",
+      "pool_one": "{{count}} artifact in the search",
+      "pool_other": "{{count}} artifacts in the search"
     },
     "settings": "Search settings",
     "noTargets": "Add a custom multi-target to a member (the button on their card) to have something to optimize.",
@@ -140,7 +140,6 @@
       "changed_one": "{{count}} artifact changes",
       "changed_other": "{{count}} artifacts change",
       "takenFrom": "Taken from:",
-      "equippedOn": "Equipped on:",
       "buildName": "Build name",
       "selectSaved": "Use the new builds in this team",
       "saved": "Saved the builds “{{name}}”.",
@@ -149,7 +148,9 @@
       "keepCurrent": "First save what the members wear now as builds",
       "previousName": "Before team optimization {{date}}",
       "selectEquipped": "Use the equipped builds in this team",
-      "equipped": "The team is equipped."
+      "equipped": "The team is equipped.",
+      "outdated": "Outdated",
+      "outdatedHint": "Members’ settings, weapons or artifacts have changed since this search. The values are recomputed for these builds; run the search again to find the best team."
     },
     "teamTargets": {
       "title": "Team targets",
@@ -161,6 +162,22 @@
       "value": "With current builds",
       "empty": "Optional: combine the targets of several members, for example to maximize their sum.",
       "help": "Combine member targets: [Character: target], numbers, + - * /, min, max, avg, clamp(lo, hi, x), sum_fraction(a, b) = a / (a + b), threshold(x, t, pass, fail) = x >= t ? pass : fail. Click a chip to append it."
+    },
+    "member": {
+      "configure": "Configure",
+      "title": "Member settings",
+      "close": "Close",
+      "changeWeapon": "Change weapon",
+      "equippedWeaponHint": "This loadout uses the equipped weapon: changing it re-equips the character.",
+      "tcWeaponHint": "The weapon of a theorycraft build is set on the character’s page.",
+      "sets2": "2-piece",
+      "sets4": "4-piece",
+      "any": "any",
+      "none": "none",
+      "setsOfTotal": "{{allowed}} of {{total}}",
+      "level": "Artifact level",
+      "mainStats": "Main stats",
+      "multiTargets": "Multi-targets: {{count}}"
     }
   },
   "loadout": {

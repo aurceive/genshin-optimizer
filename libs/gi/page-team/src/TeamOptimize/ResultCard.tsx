@@ -1,11 +1,17 @@
-import { useDataManagerValues } from '@genshin-optimizer/common/database-ui'
+import {
+  useDataManagerEntries,
+  useDataManagerValues,
+} from '@genshin-optimizer/common/database-ui'
 import { CardThemed, ModalWrapper, SqBadge } from '@genshin-optimizer/common/ui'
 import { notEmpty } from '@genshin-optimizer/common/util'
-import { allArtifactSlotKeys } from '@genshin-optimizer/gi/consts'
+import {
+  allArtifactSlotKeys,
+  charKeyToLocCharKey,
+} from '@genshin-optimizer/gi/consts'
 import type { LoadoutDatum } from '@genshin-optimizer/gi/db'
 import { useDatabase, useDBMeta, useTeam } from '@genshin-optimizer/gi/db-ui'
 import {
-  ArtifactCardPico,
+  ArtifactCardTile,
   ArtifactSetBadges,
   CharacterName,
   DataContext,
@@ -15,6 +21,7 @@ import {
   getTeamDataCalc,
   LocationName,
   NodeFieldDisplay,
+  WeaponCardTile,
 } from '@genshin-optimizer/gi/ui'
 import CheckroomIcon from '@mui/icons-material/Checkroom'
 import SaveIcon from '@mui/icons-material/Save'
@@ -40,6 +47,7 @@ import {
   type TeamAssignment,
 } from './applyResult'
 import { formatValue } from './format'
+import { assignmentAllowed } from './inputSummary'
 import TargetLabel from './TargetLabel'
 import { type TeamSearchConfig, targetRef } from './targets'
 
@@ -67,6 +75,8 @@ function ResultCard({ teamId, best, config, proven }: ResultProps) {
   const team = useTeam(teamId)!
   const teamChars = useDataManagerValues(database.teamChars)
   const arts = useDataManagerValues(database.arts)
+  const weapons = useDataManagerValues(database.weapons)
+  const builds = useDataManagerValues(database.builds)
   const [dialog, setDialog] = useState<'save' | 'equip'>()
   const [done, setDone] = useState('')
   const current = useMemo(() => {
@@ -75,15 +85,55 @@ function ResultCard({ teamId, best, config, proven }: ResultProps) {
     } catch {
       return undefined
     }
-  }, [database, config, team, teamChars, arts, teamId])
-  const delta =
-    current !== undefined && current !== 0
-      ? best.evaluation.objective / current - 1
-      : undefined
+  }, [database, config, team, teamChars, arts, weapons, builds, teamId])
   const complete = useMemo(
     () => hasAllArtifacts(database, best.assignment),
     [database, best, arts]
   )
+  const optConfigs = useDataManagerEntries(database.optConfigs)
+  // the found builds with the members' data as it is now
+  const { found, outdated } = useMemo(() => {
+    const asSearched = { found: best.evaluation, outdated: false }
+    if (!complete) return asSearched
+    try {
+      const value = (spec: TeamSearchConfig['objective']) =>
+        evaluateCurrentTeamTarget(database, teamId, spec, best.assignment)
+      const found = {
+        objective: value(config.objective),
+        constraints: config.constraints.map(({ target }) => value(target)),
+      }
+      const differs = (now: number, then: number) =>
+        Math.abs(now - then) > Math.abs(then) * 1e-6 + 1e-9
+      return {
+        found,
+        outdated:
+          !assignmentAllowed(database, teamId, best.assignment) ||
+          differs(found.objective, best.evaluation.objective) ||
+          found.constraints.some((now, i) =>
+            differs(now, best.evaluation.constraints[i])
+          ),
+      }
+    } catch {
+      // a target of the search is gone
+      return { ...asSearched, outdated: true }
+    }
+  }, [
+    database,
+    best,
+    config,
+    complete,
+    team,
+    teamChars,
+    optConfigs,
+    arts,
+    weapons,
+    builds,
+    teamId,
+  ])
+  const delta =
+    current !== undefined && current !== 0
+      ? found.objective / current - 1
+      : undefined
   const label = (spec: TeamSearchConfig['objective']): ReactNode => {
     const ref = targetRef(database, teamId, spec)
     if (ref) return <TargetLabel target={ref} />
@@ -103,14 +153,16 @@ function ResultCard({ teamId, best, config, proven }: ResultProps) {
       <CardContent sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
         <Box display="flex" gap={1} alignItems="center" flexWrap="wrap">
           <Typography variant="h6">
-            {proven
+            {proven && !outdated
               ? t('teamOptimizer.result.best')
               : t('teamOptimizer.result.bestFound')}
           </Typography>
-          <SqBadge color={proven ? 'success' : 'warning'}>
-            {proven
-              ? t('teamOptimizer.result.proven')
-              : t('teamOptimizer.result.notProven')}
+          <SqBadge color={proven && !outdated ? 'success' : 'warning'}>
+            {outdated
+              ? t('teamOptimizer.result.outdated')
+              : proven
+                ? t('teamOptimizer.result.proven')
+                : t('teamOptimizer.result.notProven')}
           </SqBadge>
           <Box flexGrow={1} />
           <Button
@@ -133,7 +185,7 @@ function ResultCard({ teamId, best, config, proven }: ResultProps) {
         <Box display="flex" gap={1} alignItems="baseline" flexWrap="wrap">
           <Typography>{label(config.objective)}</Typography>
           <Typography variant="h5">
-            <strong>{formatValue(best.evaluation.objective)}</strong>
+            <strong>{formatValue(found.objective)}</strong>
           </Typography>
           {delta !== undefined && (
             <SqBadge color={delta >= 0 ? 'success' : 'error'}>
@@ -153,10 +205,15 @@ function ResultCard({ teamId, best, config, proven }: ResultProps) {
           // biome-ignore lint/suspicious/noArrayIndexKey: constraints are positional
           <Typography key={i} variant="body2">
             {label(target)}:{' '}
-            <strong>{formatValue(best.evaluation.constraints[i])}</strong> (≥{' '}
+            <strong>{formatValue(found.constraints[i])}</strong> (≥{' '}
             {formatValue(minimum)})
           </Typography>
         ))}
+        {outdated && (
+          <Alert severity="warning">
+            {t('teamOptimizer.result.outdatedHint')}
+          </Alert>
+        )}
         {!complete && (
           <Alert severity="error">
             {t('teamOptimizer.result.missingArtifacts')}
@@ -255,51 +312,42 @@ function MemberResult({
     () => ids.map((id) => database.arts.get(id)),
     [database, ids, arts]
   )
+  // also follows the weapons, which the weapon tile shows
   const data = useMemberData(teamId, teamCharId, assignment)
 
   const added = allArtifactSlotKeys.filter(
     (slot, i) => currentIds[slot] !== ids[i]
   ).length
-  const equippedOn = [
-    ...new Set(
-      artifacts.map((art) => art?.location || undefined).filter(notEmpty)
-    ),
-  ].filter(
-    (location) =>
-      database.chars.LocationToCharacterKey(location) !== characterKey
-  )
+  const ownLocation = charKeyToLocCharKey(characterKey)
+  const weapon = database.teams.getLoadoutWeapon(loadout)
 
   return (
     <CardThemed sx={{ height: '100%' }}>
       <CardContent sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-        <Typography sx={{ fontWeight: 'bold' }}>
-          <CharacterName characterKey={characterKey} gender={gender} />
-        </Typography>
-        <Grid container columns={5} spacing={0.5}>
+        <Box display="flex" gap={1} alignItems="baseline" flexWrap="wrap">
+          <Typography sx={{ fontWeight: 'bold' }}>
+            <CharacterName characterKey={characterKey} gender={gender} />
+          </Typography>
+          <Typography variant="body2" color="text.secondary">
+            {t('teamOptimizer.result.changed', { count: added })}
+          </Typography>
+        </Box>
+        {/* the weapon and then the artifacts, in two rows of three */}
+        <Grid container columns={3} spacing={0.5}>
+          <Grid item xs={1}>
+            <WeaponCardTile weapon={weapon} ownLocation={ownLocation} />
+          </Grid>
           {allArtifactSlotKeys.map((slot, i) => (
-            <Grid
-              item
-              xs={1}
-              key={slot}
-              sx={{ opacity: currentIds[slot] === ids[i] ? 0.4 : 1 }}
-            >
-              <ArtifactCardPico artifactObj={artifacts[i]} slotKey={slot} />
+            <Grid item xs={1} key={slot}>
+              <ArtifactCardTile
+                artifactId={ids[i]}
+                slotKey={slot}
+                ownLocation={ownLocation}
+                highlight={currentIds[slot] !== ids[i]}
+              />
             </Grid>
           ))}
         </Grid>
-        <Typography variant="body2" color="text.secondary">
-          {t('teamOptimizer.result.changed', { count: added })}
-        </Typography>
-        {!!equippedOn.length && (
-          <Box display="flex" gap={1} alignItems="center" flexWrap="wrap">
-            <Typography variant="body2">
-              {t('teamOptimizer.result.equippedOn')}
-            </Typography>
-            {equippedOn.map((location) => (
-              <LocationName key={location} location={location} />
-            ))}
-          </Box>
-        )}
         <Box display="flex" flexDirection="column" gap={0.5}>
           <ArtifactSetBadges artifacts={artifacts} />
         </Box>
@@ -320,6 +368,8 @@ function useMemberData(
   const team = useTeam(teamId)
   const teamChars = useDataManagerValues(database.teamChars)
   const arts = useDataManagerValues(database.arts)
+  const weapons = useDataManagerValues(database.weapons)
+  const builds = useDataManagerValues(database.builds)
   return useMemo(() => {
     const characterKey = database.teamChars.get(teamCharId)?.key
     if (!characterKey) return undefined
@@ -343,7 +393,18 @@ function useMemberData(
     return next && data
       ? { data, teamData: next, compareData: current?.[characterKey]?.target }
       : undefined
-  }, [database, gender, teamId, teamCharId, assignment, team, teamChars, arts])
+  }, [
+    database,
+    gender,
+    teamId,
+    teamCharId,
+    assignment,
+    team,
+    teamChars,
+    arts,
+    weapons,
+    builds,
+  ])
 }
 
 function MemberStats({

@@ -1,5 +1,10 @@
 import { teamFixture } from './fixture.test-util'
-import { teamInputSummary } from './inputSummary'
+import {
+  allowedSets,
+  assignmentAllowed,
+  memberPool,
+  teamInputSummary,
+} from './inputSummary'
 
 it('reports the pool of every member and the settings it leaves out', () => {
   const { database, teamId, members } = teamFixture()
@@ -37,4 +42,53 @@ it('reports the pool of every member and the settings it leaves out', () => {
   // level filter leaves out the +4 flower
   expect(inputs[1]).toMatchObject({ artifacts: 6, emptySlots: ['sands'] })
   expect(excludedArtifacts).toBe(1)
+})
+
+it('counts for the editors what passes one member’s filters', () => {
+  const { database, teamId, members } = teamFixture()
+  const [mitya, odette] = members
+  database.optConfigs.set(
+    database.teamChars.get(mitya.teamCharId)!.optConfigId,
+    { artExclusion: [odette.artifactIds[0]] }
+  )
+  const pool = memberPool(database, teamId, mitya.teamCharId)
+  expect(Object.keys(pool.filteredArtIdMap)).toHaveLength(9)
+  expect(pool).toMatchObject({
+    level: '9/10',
+    equipped: '4/5',
+    excluded: '0/1',
+  })
+})
+
+it('lists the sets a member may use', () => {
+  const all = allowedSets({}, 4)
+  expect(all.allowed).toHaveLength(all.total)
+  const none = allowedSets({ WanderersTroupe: [4] }, 4)
+  expect(none.allowed).toHaveLength(none.total - 1)
+  expect(allowedSets({ WanderersTroupe: [4] }, 2).allowed).toContain(
+    'WanderersTroupe'
+  )
+})
+
+it('tells whether a found team still passes the filters and set rules', () => {
+  const { database, teamId, members } = teamFixture()
+  const [mitya] = members
+  const assignment = Object.fromEntries(
+    members.map(({ teamCharId, artifactIds }) => [teamCharId, artifactIds])
+  )
+  const { optConfigId } = database.teamChars.get(mitya.teamCharId)!
+  database.optConfigs.set(optConfigId, { levelLow: 0 })
+  expect(assignmentAllowed(database, teamId, assignment)).toBe(true)
+
+  const { setKey } = database.arts.get(mitya.artifactIds[0])!
+  database.optConfigs.set(optConfigId, {
+    artSetExclusion: { [setKey]: [2, 4] },
+  })
+  expect(assignmentAllowed(database, teamId, assignment)).toBe(false)
+
+  database.optConfigs.set(optConfigId, {
+    artSetExclusion: {},
+    artExclusion: [mitya.artifactIds[0]],
+  })
+  expect(assignmentAllowed(database, teamId, assignment)).toBe(false)
 })

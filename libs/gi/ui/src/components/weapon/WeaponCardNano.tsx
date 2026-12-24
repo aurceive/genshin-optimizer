@@ -189,7 +189,7 @@ export function WeaponCardNanoObj({
     </ConditionalWrapper>
   )
 }
-function WeaponStat({ node }: { node: CalcResult }) {
+export function WeaponStat({ node }: { node: CalcResult }) {
   const { name, icon } = resolveInfo(node.info)
   if (!name) return null
   return (

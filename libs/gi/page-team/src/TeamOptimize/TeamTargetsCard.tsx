@@ -153,6 +153,9 @@ function TeamTargetRow({
   const { gender } = useDBMeta()
   const team = useTeam(teamId)
   const teamChars = useDataManagerValues(database.teamChars)
+  const arts = useDataManagerValues(database.arts)
+  const weapons = useDataManagerValues(database.weapons)
+  const builds = useDataManagerValues(database.builds)
   const { t } = useTranslation('page_team')
   const status = useMemo(() => {
     try {
@@ -165,8 +168,17 @@ function TeamTargetRow({
     } catch (error) {
       return { error: error instanceof Error ? error.message : String(error) }
     }
-    // the value depends on the builds and targets of every member
-  }, [database, target.expression, team, teamChars, teamId])
+    // the value depends on the builds, weapons and targets of every member
+  }, [
+    database,
+    target.expression,
+    team,
+    teamChars,
+    arts,
+    weapons,
+    builds,
+    teamId,
+  ])
   const insert = (text: string) =>
     onChange({
       ...target,

@@ -1,11 +1,24 @@
+import { bulkCatTotal, isIn, objKeyMap } from '@genshin-optimizer/common/util'
 import type {
   ArtifactSlotKey,
   CharacterKey,
   LocationCharacterKey,
 } from '@genshin-optimizer/gi/consts'
-import { allArtifactSlotKeys } from '@genshin-optimizer/gi/consts'
-import type { ArtCharDatabase, OptConfig } from '@genshin-optimizer/gi/db'
-import { createTeamArtifactFilters } from '@genshin-optimizer/gi/ui'
+import {
+  allArtifactSlotKeys,
+  charKeyToLocCharKey,
+} from '@genshin-optimizer/gi/consts'
+import {
+  type ArtCharDatabase,
+  type ArtSetExclusion,
+  allArtifactSetExclusionKeys,
+  type OptConfig,
+} from '@genshin-optimizer/gi/db'
+import {
+  createTeamArtifactFilters,
+  setsAllowed,
+} from '@genshin-optimizer/gi/ui'
+import { setKeysByRarities } from '@genshin-optimizer/gi/util'
 
 export type MemberInput = {
   teamCharId: string
@@ -23,27 +36,24 @@ export type MemberInput = {
   belowAssumedLevel: number
 }
 
+/** The members as the team search sees them. */
+function searchMembers(database: ArtCharDatabase, teamId: string) {
+  return (database.teams.get(teamId)?.loadoutData ?? []).flatMap((loadout) => {
+    const teamChar = loadout && database.teamChars.get(loadout.teamCharId)
+    const config: OptConfig | undefined =
+      teamChar && database.optConfigs.get(teamChar.optConfigId)
+    return loadout && teamChar && config
+      ? [{ teamCharId: loadout.teamCharId, characterKey: teamChar.key, config }]
+      : []
+  })
+}
+
 /**
  * What the team search takes from the inventory and the members' settings, and
  * the settings it leaves out.
  */
 export function teamInputSummary(database: ArtCharDatabase, teamId: string) {
-  const members = (database.teams.get(teamId)?.loadoutData ?? []).flatMap(
-    (loadout) => {
-      const teamChar = loadout && database.teamChars.get(loadout.teamCharId)
-      const config: OptConfig | undefined =
-        teamChar && database.optConfigs.get(teamChar.optConfigId)
-      return loadout && teamChar && config
-        ? [
-            {
-              teamCharId: loadout.teamCharId,
-              characterKey: teamChar.key,
-              config,
-            },
-          ]
-        : []
-    }
-  )
+  const members = searchMembers(database, teamId)
   const filters = createTeamArtifactFilters(members)
   const artifacts = database.arts.values
   return {
@@ -72,4 +82,90 @@ export function teamInputSummary(database: ArtCharDatabase, teamId: string) {
     excludedArtifacts: filters.excludedArtifacts.size,
     excludedLocations: [...filters.excludedLocations] as LocationCharacterKey[],
   }
+}
+
+/**
+ * One member's artifacts in the search, with the counts that the editors of the
+ * filters show.
+ */
+export function memberPool(
+  database: ArtCharDatabase,
+  teamId: string,
+  teamCharId: string
+) {
+  const members = searchMembers(database, teamId)
+  const member = members.find((m) => m.teamCharId === teamCharId)
+  const filteredArtIdMap: Record<string, boolean> = {}
+  const totals = bulkCatTotal(
+    { level: ['in'], equipped: ['in'], excluded: ['in'] },
+    (ctMap) => {
+      if (!member) return
+      const { characterKey, config } = member
+      const filters = createTeamArtifactFilters(members)
+      const own = charKeyToLocCharKey(characterKey)
+      for (const art of database.arts.values) {
+        const inPool = !filters.violations(art, config).length
+        if (inPool) filteredArtIdMap[art.id] = true
+        const count = (key: 'level' | 'equipped' | 'excluded') => {
+          ctMap[key]['in'].total++
+          if (inPool) ctMap[key]['in'].current++
+        }
+        if (art.level >= config.levelLow && art.level <= config.levelHigh)
+          count('level')
+        if (art.location && art.location !== own) count('equipped')
+        if (config.artExclusion.includes(art.id)) count('excluded')
+      }
+    }
+  )
+  return {
+    filteredArtIdMap,
+    ...objKeyMap(
+      ['level', 'equipped', 'excluded'] as const,
+      (key) => totals[key]['in'] as string
+    ),
+  }
+}
+
+/** The sets the single optimizer's set config counts. */
+const setKeys = Object.entries(setKeysByRarities)
+  .reverse()
+  .flatMap(([, keys]) => keys)
+  .filter((key) => !key.includes('Prayers'))
+
+/** The sets a member may use with this many pieces. */
+export function allowedSets(exclusion: ArtSetExclusion, pieces: 2 | 4) {
+  const keys = setKeys.filter((key) => isIn(allArtifactSetExclusionKeys, key))
+  return {
+    allowed: keys.filter(
+      (key) =>
+        isIn(allArtifactSetExclusionKeys, key) &&
+        !exclusion[key]?.includes(pieces)
+    ),
+    total: keys.length,
+  }
+}
+
+/**
+ * Whether a found team still passes every member's filters and set rules, which
+ * may have changed since the search.
+ */
+export function assignmentAllowed(
+  database: ArtCharDatabase,
+  teamId: string,
+  assignment: Readonly<Record<string, readonly string[]>>
+) {
+  const members = searchMembers(database, teamId)
+  const filters = createTeamArtifactFilters(members)
+  return members.every(({ teamCharId, config }) => {
+    const arts = (assignment[teamCharId] ?? []).map((id) =>
+      database.arts.get(id)
+    )
+    return (
+      arts.every((art) => art && !filters.violations(art, config).length) &&
+      setsAllowed(
+        arts.map((art) => art!.setKey),
+        config.artSetExclusion
+      )
+    )
+  })
 }

@@ -19,14 +19,24 @@ export function teamMemberTargets(database: ArtCharDatabase, teamId: string) {
 }
 
 /**
- * Value of a team target with the members' current builds, computed by the
- * standard team calculator (without the optimizer's filters and set rules).
+ * Value of a team target with the members' current builds, or with the given
+ * artifacts instead, computed by the standard team calculator (without the
+ * optimizer's filters and set rules).
  */
 export function evaluateCurrentTeamTarget(
   database: ArtCharDatabase,
   teamId: string,
-  spec: TeamTargetSpec
+  spec: TeamTargetSpec,
+  assignment?: Readonly<Record<string, readonly string[]>>
 ): number {
+  const override =
+    assignment &&
+    Object.fromEntries(
+      Object.entries(assignment).map(([teamCharId, ids]) => [
+        teamCharId,
+        { art: ids.flatMap((id) => database.arts.get(id) ?? []) },
+      ])
+    )
   const members = teamMemberTargets(database, teamId)
   const { leaves, expression } = resolveTeamTargetSpec(spec, members)
   const values = new Map<string, number>()
@@ -41,7 +51,9 @@ export function evaluateCurrentTeamTarget(
       database,
       teamId,
       database.gender,
-      teamCharId
+      teamCharId,
+      0,
+      override
     )?.[member.key]?.target
     const node = calc?.data[0]?.display?.['custom']?.[index]
     if (!calc || !node) throw new Error(`Cannot compute ${customTarget}`)

@@ -2,36 +2,43 @@ import {
   useDataManagerEntries,
   useDataManagerValues,
 } from '@genshin-optimizer/common/database-ui'
-import type { CharacterKey } from '@genshin-optimizer/gi/consts'
+import { CardThemed } from '@genshin-optimizer/common/ui'
+import { notEmpty } from '@genshin-optimizer/common/util'
+import { artSlotMainKeys } from '@genshin-optimizer/gi/consts'
 import type { LoadoutDatum } from '@genshin-optimizer/gi/db'
-import type { TeamCharacterContextObj } from '@genshin-optimizer/gi/db-ui'
 import {
-  CharacterContext,
-  TeamCharacterContext,
   useCharacter,
   useDatabase,
+  useDBMeta,
+  useOptConfig,
   useTeam,
   useTeamChar,
 } from '@genshin-optimizer/gi/db-ui'
-import type { dataContextObj } from '@genshin-optimizer/gi/ui'
+import { SlotIcon, StatIcon } from '@genshin-optimizer/gi/svgicons'
 import {
-  DataContext,
-  FormulaDataWrapper,
-  useTeamDataNoContext,
+  ArtifactSetName,
+  CharacterName,
+  CharIconSide,
+  WeaponName,
 } from '@genshin-optimizer/gi/ui'
-import FilterAltIcon from '@mui/icons-material/FilterAlt'
-import { Alert, Box, Button, Grid } from '@mui/material'
-import { useMemo } from 'react'
+import SettingsIcon from '@mui/icons-material/Settings'
+import {
+  Alert,
+  Box,
+  Button,
+  CardContent,
+  Divider,
+  Grid,
+  Typography,
+} from '@mui/material'
+import { Fragment, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useNavigate } from 'react-router-dom'
-import { CustomMultiTargetButton } from '../CharacterDisplay/CustomMultiTarget/CustomMultiTargetButton'
-import ArtifactSetConfig from '../CharacterDisplay/Tabs/TabOptimize/Components/ArtifactSetConfig'
-import { OptCharacterCard } from '../CharacterDisplay/Tabs/TabOptimize/Components/OptCharacterCard'
-import { type MemberInput, teamInputSummary } from './inputSummary'
+import { allowedSets, type MemberInput, teamInputSummary } from './inputSummary'
+import MemberPanel from './MemberPanel'
 
 /**
- * The members' current builds with the settings of theirs that the team search
- * uses, as in the single optimizer.
+ * The members with the settings the team search uses: a summary each, and one
+ * panel to edit them without leaving the page.
  */
 export default function MemberSettings({
   teamId,
@@ -49,108 +56,191 @@ export default function MemberSettings({
     () => teamInputSummary(database, teamId).members,
     [database, teamId, team, teamChars, optConfigs, arts]
   )
+  const [selected, setSelected] = useState<string>()
+  const loadouts = team?.loadoutData ?? []
+  const open = loadouts.find((loadout) => loadout?.teamCharId === selected)
   return (
-    <Grid container columns={{ xs: 1, sm: 2, lg: 4 }} spacing={1}>
-      {(team?.loadoutData ?? []).map((loadout, index) => (
-        <Grid item xs={1} key={loadout?.teamCharId ?? index}>
-          {loadout && (
-            <MemberCard
-              teamId={teamId}
-              loadout={loadout}
-              disabled={disabled}
-              input={inputs.find(
-                ({ teamCharId }) => teamCharId === loadout.teamCharId
-              )}
-            />
-          )}
-        </Grid>
-      ))}
-    </Grid>
+    <Box display="flex" flexDirection="column" gap={1}>
+      <Grid container columns={{ xs: 1, sm: 2, lg: 4 }} spacing={1}>
+        {loadouts.map((loadout, index) => (
+          <Grid item xs={1} key={loadout?.teamCharId ?? index}>
+            {loadout && (
+              <MemberSummary
+                loadout={loadout}
+                input={inputs.find(
+                  ({ teamCharId }) => teamCharId === loadout.teamCharId
+                )}
+                selected={loadout.teamCharId === selected}
+                onConfigure={() =>
+                  setSelected(
+                    loadout.teamCharId === selected
+                      ? undefined
+                      : loadout.teamCharId
+                  )
+                }
+              />
+            )}
+          </Grid>
+        ))}
+      </Grid>
+      {open && (
+        <MemberPanel
+          key={open.teamCharId}
+          teamId={teamId}
+          loadout={open}
+          loadouts={loadouts.filter(notEmpty)}
+          disabled={disabled}
+          onSelect={setSelected}
+          onClose={() => setSelected(undefined)}
+        />
+      )}
+    </Box>
   )
 }
 
-function MemberCard({
-  teamId,
+function MemberSummary({
   loadout,
-  disabled,
   input,
+  selected,
+  onConfigure,
 }: {
-  teamId: string
   loadout: LoadoutDatum
-  disabled: boolean
   input: MemberInput | undefined
+  selected: boolean
+  onConfigure: () => void
 }) {
   const { t } = useTranslation('page_team')
-  const navigate = useNavigate()
-  const { teamCharId } = loadout
-  const team = useTeam(teamId)
-  const teamChar = useTeamChar(teamCharId)
-  const character = useCharacter(teamChar?.key as CharacterKey)
-  const teamData = useTeamDataNoContext(teamId, teamCharId)
-  const data = teamChar && teamData?.[teamChar.key]?.target
-  // The editors are those of the character's own tab, so they need the same
-  // contexts here.
-  const dataContext: dataContextObj | undefined = useMemo(
-    () =>
-      data && teamData ? { data, teamData, compareData: undefined } : undefined,
-    [data, teamData]
-  )
-  const teamCharacterContext: TeamCharacterContextObj | undefined = useMemo(
-    () =>
-      team && teamChar
-        ? { teamId, team, teamCharId, teamChar, loadoutDatum: loadout }
-        : undefined,
-    [teamId, team, teamCharId, teamChar, loadout]
-  )
-  const characterContext = useMemo(
-    () => character && { character },
-    [character]
-  )
-  if (!dataContext || !teamCharacterContext || !characterContext) return null
+  const database = useDatabase()
+  const { gender } = useDBMeta()
+  const teamChar = useTeamChar(loadout.teamCharId)!
+  const config = useOptConfig(teamChar.optConfigId)
+  const character = useCharacter(teamChar.key)
+  // the weapon of the loadout may be the character's, a build's or a TC build's
+  useDataManagerValues(database.weapons)
+  useDataManagerValues(database.builds)
+  if (!config) return null
+  const weapon = database.teams.getLoadoutWeapon(loadout)
   return (
-    <CharacterContext.Provider value={characterContext}>
-      <TeamCharacterContext.Provider value={teamCharacterContext}>
-        <DataContext.Provider value={dataContext}>
-          <FormulaDataWrapper>
-            <Box display="flex" flexDirection="column" gap={1}>
-              <OptCharacterCard
-                characterKey={teamCharacterContext.teamChar.key}
-                hideStats
-              />
-              <CustomMultiTargetButton
-                buttonProps={{ disabled, fullWidth: true }}
-              />
-              <ArtifactSetConfig disabled={disabled} />
-              <Button
-                color="info"
-                startIcon={<FilterAltIcon />}
-                disabled={disabled}
-                onClick={() =>
-                  navigate(
-                    `/teams/${teamId}/${teamCharacterContext.teamChar.key}/optimize`
-                  )
-                }
-              >
-                {t('teamOptimizer.input.filters', {
-                  count: input?.artifacts ?? 0,
-                })}
-              </Button>
-              {input?.ignoredStatMinimums && (
-                <Alert severity="warning">
-                  {t('teamOptimizer.input.statMinimums')}
-                </Alert>
-              )}
-              {!!input?.belowAssumedLevel && (
-                <Alert severity="warning">
-                  {t('teamOptimizer.input.assumedLevel', {
-                    count: input.belowAssumedLevel,
-                  })}
-                </Alert>
+    <CardThemed
+      bgt="light"
+      sx={{
+        height: '100%',
+        display: 'flex',
+        flexDirection: 'column',
+        border: 2,
+        borderColor: selected ? 'success.main' : 'transparent',
+      }}
+    >
+      <CardContent sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+        <CharIconSide characterKey={teamChar.key} />
+        <Typography sx={{ fontWeight: 'bold', ml: 1 }}>
+          <CharacterName characterKey={teamChar.key} gender={gender} />
+        </Typography>
+        {character && (
+          <Typography variant="body2" color="text.secondary">
+            C{character.constellation}
+          </Typography>
+        )}
+      </CardContent>
+      <Divider />
+      <CardContent
+        sx={{ flexGrow: 1, display: 'flex', flexDirection: 'column', gap: 0.5 }}
+      >
+        <Typography variant="body2">
+          <WeaponName weaponKey={weapon.key} /> R{weapon.refinement}
+        </Typography>
+        {([2, 4] as const).map((pieces) => (
+          <Typography variant="body2" key={pieces}>
+            {t(`teamOptimizer.member.sets${pieces}`)}:{' '}
+            <SetSummary {...allowedSets(config.artSetExclusion, pieces)} />
+          </Typography>
+        ))}
+        <Box display="flex" gap={1.5} flexWrap="wrap">
+          {(['sands', 'goblet', 'circlet'] as const).map((slotKey) => (
+            <Box display="flex" alignItems="center" gap={0.25} key={slotKey}>
+              <SlotIcon slotKey={slotKey} iconProps={{ fontSize: 'small' }} />:
+              {config.mainStatKeys[slotKey].length ===
+              artSlotMainKeys[slotKey].length ? (
+                <Typography variant="body2">
+                  {t('teamOptimizer.member.any')}
+                </Typography>
+              ) : (
+                config.mainStatKeys[slotKey].map((statKey) => (
+                  <StatIcon
+                    key={statKey}
+                    statKey={statKey}
+                    iconProps={{ fontSize: 'small' }}
+                  />
+                ))
               )}
             </Box>
-          </FormulaDataWrapper>
-        </DataContext.Provider>
-      </TeamCharacterContext.Provider>
-    </CharacterContext.Provider>
+          ))}
+        </Box>
+        <Typography variant="body2">
+          {t('teamOptimizer.member.level')}:{' '}
+          {config.levelLow === config.levelHigh
+            ? config.levelLow
+            : `${config.levelLow}–${config.levelHigh}`}
+        </Typography>
+        <Typography variant="body2">
+          {t('teamOptimizer.member.multiTargets', {
+            count: teamChar.customMultiTargets.length,
+          })}
+        </Typography>
+        <Typography variant="body2" color="text.secondary">
+          {t('teamOptimizer.input.pool', { count: input?.artifacts ?? 0 })}
+        </Typography>
+        {input?.ignoredStatMinimums && (
+          <Alert severity="warning">
+            {t('teamOptimizer.input.statMinimums')}
+          </Alert>
+        )}
+        {!!input?.belowAssumedLevel && (
+          <Alert severity="warning">
+            {t('teamOptimizer.input.assumedLevel', {
+              count: input.belowAssumedLevel,
+            })}
+          </Alert>
+        )}
+      </CardContent>
+      <Button
+        fullWidth
+        color={selected ? 'success' : 'info'}
+        startIcon={<SettingsIcon />}
+        onClick={onConfigure}
+        sx={{ borderTopLeftRadius: 0, borderTopRightRadius: 0 }}
+      >
+        {t('teamOptimizer.member.configure')}
+      </Button>
+    </CardThemed>
+  )
+}
+
+/** Which sets are allowed: named if few, counted if many. */
+function SetSummary({
+  allowed,
+  total,
+}: ReturnType<typeof allowedSets>): JSX.Element {
+  const { t } = useTranslation('page_team')
+  if (allowed.length === total) return <>{t('teamOptimizer.member.any')}</>
+  if (!allowed.length) return <>{t('teamOptimizer.member.none')}</>
+  if (allowed.length > 2)
+    return (
+      <>
+        {t('teamOptimizer.member.setsOfTotal', {
+          allowed: allowed.length,
+          total,
+        })}
+      </>
+    )
+  return (
+    <>
+      {allowed.map((setKey, i) => (
+        <Fragment key={setKey}>
+          {i > 0 && ', '}
+          <ArtifactSetName setKey={setKey} />
+        </Fragment>
+      ))}
+    </>
   )
 }
