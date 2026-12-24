@@ -20,6 +20,7 @@ import {
   Button,
   CardContent,
   CardHeader,
+  CircularProgress,
   Divider,
   IconButton,
   Tab,
@@ -29,6 +30,18 @@ import {
 } from '@mui/material'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
+import { useTeamSearch } from './TeamOptimize/teamSearch'
+
+/** Shows on the tab that this team's search is still running. */
+function OptimizeIcon({ teamId }: { teamId: string }) {
+  const database = useDatabase()
+  const running = useTeamSearch(
+    (run) =>
+      !!run?.running && run.database === database && run.teamId === teamId
+  )
+  return running ? <CircularProgress size="1em" /> : <TrendingUp />
+}
+
 export default function TeamCharacterSelector({
   teamId,
   characterKey,
@@ -76,7 +89,7 @@ export default function TeamCharacterSelector({
           // color for team setting
           backrgba,
           // color for team optimize
-          ...(process.env['NODE_ENV'] === 'development' ? [backrgba] : []),
+          backrgba,
           ...elementArray.map((ele, i) => {
             if (!ele) return 'rgba(0,0,0,0)'
 
@@ -175,15 +188,13 @@ export default function TeamCharacterSelector({
           label={t('teamSettings.tab.team')}
           onClick={() => navigate(`/teams/${teamId}/`)}
         />
-        {process.env['NODE_ENV'] === 'development' && (
-          <Tab
-            icon={<TrendingUp />}
-            iconPosition="start"
-            value={'optimize'}
-            label={'Team Optimization'}
-            onClick={() => navigate(`/teams/${teamId}/optimize`)}
-          />
-        )}
+        <Tab
+          icon={<OptimizeIcon teamId={teamId} />}
+          iconPosition="start"
+          value={'optimize'}
+          label={t('teamSettings.tab.optimize')}
+          onClick={() => navigate(`/teams/${teamId}/optimize`)}
+        />
         {loadoutData.map((loadoutDatum, ind) => {
           const teamCharKey =
             loadoutDatum &&

@@ -139,7 +139,11 @@ function Page({ teamId }: { teamId: string }) {
               silly ? 'sillyWisher_charNames' : 'charNames_gen'
             }:${charKeyToLocGenderedCharKey(characterKey, gender)}`
           )
-        : t('page_team:teamSettings.tab.team')
+        : t(
+            tab === 'optimize'
+              ? 'page_team:teamSettings.tab.optimize'
+              : 'page_team:teamSettings.tab.team'
+          )
       const tabName = characterTab
         ? t(`page_character:tabs.${characterTab}`)
         : characterKey
@@ -148,7 +152,7 @@ function Page({ teamId }: { teamId: string }) {
       return tabName
         ? `${team.name} - ${charName} - ${tabName}`
         : `${team.name} - ${charName}`
-    }, [t, team.name, silly, characterKey, gender, characterTab])
+    }, [t, team.name, silly, characterKey, gender, characterTab, tab])
   )
 
   const teamCharacterContextValue: TeamCharacterContextObj | undefined =
