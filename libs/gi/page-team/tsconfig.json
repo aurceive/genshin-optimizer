@@ -3,6 +3,8 @@
     "jsx": "react-jsx",
     "allowJs": false,
     "strict": true,
+    "noImplicitAny": false,
+    "noPropertyAccessFromIndexSignature": false,
     "jsxImportSource": "@emotion/react",
     "exactOptionalPropertyTypes": false
   },
