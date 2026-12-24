@@ -23,11 +23,12 @@ function hostedWorker(
     },
     terminate: () => {
       ended = true
+      stop()
     },
     onmessage: null,
     onerror: null,
   }
-  const handle = createSearchHost((reply) => {
+  const { handle, stop } = createSearchHost((reply) => {
     const data = intercept(structuredClone(reply))
     if (data && !ended) port.onmessage?.({ data } as MessageEvent<SearchReply>)
   }, shareAfterMs)

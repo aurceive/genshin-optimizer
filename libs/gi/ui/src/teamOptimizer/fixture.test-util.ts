@@ -81,7 +81,7 @@ export function teamFixture() {
 /** A search thread that runs in this one. */
 export function hostedWorker(): SearchPort {
   let ended = false
-  const handle = createSearchHost((reply) => {
+  const { handle, stop } = createSearchHost((reply) => {
     if (!ended) port.onmessage?.({ data: reply } as never)
   })
   const port: SearchPort = {
@@ -89,6 +89,7 @@ export function hostedWorker(): SearchPort {
       void setTimeout(() => !ended && void handle(command), 0),
     terminate: () => {
       ended = true
+      stop()
     },
     onmessage: null,
     onerror: null,

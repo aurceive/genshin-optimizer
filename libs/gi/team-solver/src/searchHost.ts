@@ -54,12 +54,16 @@ const PAUSE_MS = 250
 /** A front that takes longer than this is worth sharing. */
 const SHARE_AFTER_MS = 50
 
-/** The search side of a worker, separate from `self` so tests can host it. */
+/**
+ * The search side of a worker, separate from `self` so that tests can host it.
+ * Nothing ends a search in their thread but `stop`.
+ */
 export function createSearchHost(
   post: (reply: SearchReply) => void,
   shareAfterMs = SHARE_AFTER_MS
 ) {
   let model: TeamModel | undefined
+  let stopped = false
   let local: ReturnType<typeof createLocalSearch> | undefined
   let fronts: ReturnType<typeof createFrontSearch> | undefined
   /** Called with the results of the work that was given away. */
@@ -127,6 +131,7 @@ export function createSearchHost(
           post({ reply: 'limit', limit: value })
         // lets a message with a new record in
         await new Promise((resolve) => setTimeout(resolve, 0))
+        if (stopped) return false
         paused = performance.now()
       }
       step = steps.next()
@@ -190,14 +195,19 @@ export function createSearchHost(
       }
     }
   }
-  return async (data: SearchCommand) => {
-    try {
-      await handle(data)
-    } catch (error) {
-      post({
-        reply: 'error',
-        message: error instanceof Error ? error.message : String(error),
-      })
-    }
+  return {
+    async handle(data: SearchCommand) {
+      try {
+        await handle(data)
+      } catch (error) {
+        post({
+          reply: 'error',
+          message: error instanceof Error ? error.message : String(error),
+        })
+      }
+    },
+    stop() {
+      stopped = true
+    },
   }
 }
