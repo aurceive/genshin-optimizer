@@ -38,8 +38,6 @@ export type TeamSearchOptions = {
    * worth; undefined for one that is not allowed. Throws where it has none.
    */
   verify: (team: Team) => TeamValue | undefined
-  /** A team to beat, if it is still allowed. */
-  start?: Team
   threads?: number
   signal?: AbortSignal
   createWorker?: () => SearchPort
@@ -256,13 +254,6 @@ export async function* solveTeam(
   const onAbort = () => push({ from: 'abort' })
   signal?.addEventListener('abort', onAbort)
   try {
-    if (options.start) {
-      const value = verify(options.start)
-      if (value && reaches(value)) {
-        best = { team: options.start, value }
-        starts.record({ deficit: 0, objective: value.objective })
-      }
-    }
     if (signal?.aborted) {
       yield event('stopped')
       return

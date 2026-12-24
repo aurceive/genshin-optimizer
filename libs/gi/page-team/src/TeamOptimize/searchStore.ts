@@ -1,18 +1,11 @@
 import type { ArtCharDatabase, TeamOptResult } from '@genshin-optimizer/gi/db'
-import type {
-  TeamAssignment,
-  TeamSearchProgress,
-} from '@genshin-optimizer/gi/ui'
+import type { TeamSearchProgress } from '@genshin-optimizer/gi/ui'
 import type { TeamSearchConfig } from './targets'
 
 export type TeamSearchRequest = {
   database: ArtCharDatabase
   teamId: string
   config: TeamSearchConfig
-  /** The saved result to improve or prove, with the time it has already taken. */
-  resume?: { resultId: string; elapsedMs: number }
-  /** Builds to beat. */
-  start?: TeamAssignment
   threads: number
 }
 
@@ -28,8 +21,7 @@ export type TeamSearchRun = Readonly<{
   running: boolean
   stopping: boolean
   progress?: TeamSearchProgress
-  /** Time of earlier runs of this search, and when this run began and ended. */
-  time: { before: number; start: number; end?: number }
+  time: { start: number; end?: number }
   error?: Error
 }>
 
@@ -61,7 +53,7 @@ export function createTeamSearchStore(runner: TeamSearchRunner) {
       // undefined takes away what an earlier save had
       best: progress.best,
       limit: progress.limit,
-      elapsedMs: time.before + Date.now() - time.start,
+      elapsedMs: Date.now() - time.start,
       timestamp: Date.now(),
     }
     if (!resultId || !database.teamOptResults.set(resultId, result))
@@ -108,15 +100,15 @@ export function createTeamSearchStore(runner: TeamSearchRunner) {
     start(request: TeamSearchRequest): boolean {
       if (run?.running) return false
       controller = new AbortController()
-      const { database, teamId, config, resume } = request
-      resultId = resume?.resultId
+      const { database, teamId, config } = request
+      resultId = undefined
       publish({
         database,
         teamId,
         config,
         running: true,
         stopping: false,
-        time: { before: resume?.elapsedMs ?? 0, start: Date.now() },
+        time: { start: Date.now() },
       })
       void drive(request, controller)
       return true

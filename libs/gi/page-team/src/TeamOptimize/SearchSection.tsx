@@ -17,7 +17,6 @@ import CloseIcon from '@mui/icons-material/Close'
 import DeleteForeverIcon from '@mui/icons-material/DeleteForever'
 import DownloadIcon from '@mui/icons-material/Download'
 import MoreVertIcon from '@mui/icons-material/MoreVert'
-import PlayArrowIcon from '@mui/icons-material/PlayArrow'
 import TrendingUpIcon from '@mui/icons-material/TrendingUp'
 import {
   Alert,
@@ -77,28 +76,15 @@ export default function SearchSection({
   const progress = live ? live.progress : result
   const config = live ? live.config : result?.config
 
-  function start(resume: boolean) {
-    const config = resume
-      ? result?.config
-      : searchConfig(database, teamId, settings)
+  function start() {
+    const config = searchConfig(database, teamId, settings)
     if (!config) {
       setInvalid(t('teamOptimizer.invalidSettings'))
       return
     }
     setInvalid('')
     setSelectedId('')
-    teamSearchStore.start({
-      database,
-      teamId,
-      config,
-      threads,
-      ...(resume &&
-        savedId &&
-        result?.best && {
-          start: result.best.assignment,
-          resume: { resultId: savedId, elapsedMs: result.elapsedMs },
-        }),
-    })
+    teamSearchStore.start({ database, teamId, config, threads })
   }
 
   function exportProblem() {
@@ -173,21 +159,12 @@ export default function SearchSection({
             <Button
               color="success"
               startIcon={<TrendingUpIcon />}
-              onClick={() => start(false)}
+              onClick={start}
             >
               {t('teamOptimizer.start')}
             </Button>
           )}
         </ButtonGroup>
-        {!running && !otherRunning && result?.status === 'stopped' && (
-          <Button
-            color="info"
-            startIcon={<PlayArrowIcon />}
-            onClick={() => start(true)}
-          >
-            {t('teamOptimizer.resume')}
-          </Button>
-        )}
         <Box flexGrow={1} />
         <IconButton
           title={t('teamOptimizer.more')}
@@ -300,7 +277,7 @@ function Target({
   )
 }
 
-function ElapsedTime({ before, start, end }: TeamSearchRun['time']) {
+function ElapsedTime({ start, end }: TeamSearchRun['time']) {
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
     if (end !== undefined) return undefined
@@ -308,7 +285,7 @@ function ElapsedTime({ before, start, end }: TeamSearchRun['time']) {
     const timer = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(timer)
   }, [end])
-  return <>{timeString(before + Math.max(0, (end ?? now) - start))}</>
+  return <>{timeString(Math.max(0, (end ?? now) - start))}</>
 }
 
 function ProgressCard({

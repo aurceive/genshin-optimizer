@@ -84,14 +84,7 @@ it('saves the best team as soon as there is one', async () => {
   expect(results()).toMatchObject([{ status: 'proven', best: better }])
   expect(results()[0].limit).toBeUndefined()
 
-  // a continued search replaces its result, another one adds its own
-  const [resultId] = database.teamOptResults.keys
-  store.start({ ...request, resume: { resultId, elapsedMs: 60_000 } })
-  await vi.waitFor(() => expect(results()[0].status).toBe('stopped'))
-  proceed()
-  await finished(store)
-  expect(results()).toHaveLength(1)
-  expect(results()[0].elapsedMs).toBeGreaterThanOrEqual(60_000)
+  // another search adds its own result
   store.start(request)
   await vi.waitFor(() => expect(results()).toHaveLength(2))
   proceed()

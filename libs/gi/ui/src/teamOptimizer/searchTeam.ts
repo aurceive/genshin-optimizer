@@ -26,21 +26,16 @@ export async function* searchTeam(
   database: ArtCharDatabase,
   teamId: string,
   config: { objective: TeamTargetSpec; constraints: readonly TeamConstraint[] },
-  options: Pick<TeamSearchOptions, 'threads' | 'signal' | 'createWorker'> & {
-    /** Builds to beat, e.g. of an earlier search. */
-    start?: TeamAssignment
-  } = {}
+  options: Pick<TeamSearchOptions, 'threads' | 'signal' | 'createWorker'> = {}
 ): AsyncGenerator<TeamSearchProgress, void> {
-  const { start, ...rest } = options
-  const { problem, evaluator, toAssignment, toTeam } = createTeamProblem(
+  const { problem, evaluator, toAssignment } = createTeamProblem(
     copyOf(database),
     teamId,
     config.objective,
     config.constraints
   )
   for await (const { best, ...event } of solveTeam(problem, {
-    ...rest,
-    ...(start && !evaluator.check(start).length && { start: toTeam(start) }),
+    ...options,
     verify: (team) => {
       const assignment = toAssignment(team)
       return evaluator.check(assignment).length

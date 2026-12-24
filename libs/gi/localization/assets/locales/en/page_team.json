@@ -105,7 +105,6 @@
     "start": "Optimize team",
     "stop": "Stop",
     "stopOther": "Stop the search of another team",
-    "resume": "Continue search",
     "more": "More",
     "exportProblem": "Export the problem for debugging",
     "history": "Saved searches",

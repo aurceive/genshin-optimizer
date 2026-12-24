@@ -59,7 +59,7 @@ function setup(seed: number) {
   return { problem, verify, best: Math.max(...values), count: values.length }
 }
 /** A problem with some teams, for cases that need no particular one. */
-const { problem, verify, best } = setup(7919)
+const { problem, verify } = setup(7919)
 
 /** Neither its value nor its logarithm is monotone in any stat. */
 const incomparable = (): TeamProblem => {
@@ -208,24 +208,6 @@ describe('solving a team', () => {
     })
     expect(last).toEqual({ status: 'unproven' })
   })
-
-  it('goes on from a team, unless it is no longer allowed', async () => {
-    const { last } = await solve(problem, { verify })
-    const start = last.best!.team
-    const again = await solve(problem, { verify, start })
-    expect(again.events[0].best).toEqual(last.best)
-    expect(again.last).toEqual(last)
-    const without = await solve(problem, {
-      verify: (team) =>
-        JSON.stringify(team) === JSON.stringify(start) && !seen++
-          ? undefined
-          : verify(team),
-      start,
-    })
-    expect(without.events[0].best).toBeUndefined()
-    expect(without.last.best!.value.objective).toBeCloseTo(best, 6)
-  })
-  let seen = 0
 
   it('keeps the best team when stopped', async () => {
     const controller = new AbortController()

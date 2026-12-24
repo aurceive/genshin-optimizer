@@ -4,8 +4,8 @@ import { createTeamSearchStore, type TeamSearchRun } from './searchStore'
 
 /** The app's only team search. */
 export const teamSearchStore = createTeamSearchStore(
-  ({ database, teamId, config, start, threads, signal }) =>
-    searchTeam(database, teamId, config, { threads, signal, start })
+  ({ database, teamId, config, threads, signal }) =>
+    searchTeam(database, teamId, config, { threads, signal })
 )
 
 /**

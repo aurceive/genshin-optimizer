@@ -38,8 +38,6 @@ export function createTeamProblem(
     Object.fromEntries(
       members.map(({ teamCharId }, i) => [teamCharId, [...team[i]]])
     )
-  const toTeam = (assignment: TeamAssignment): Team =>
-    members.map(({ teamCharId }) => assignment[teamCharId])
 
   evaluator.checkTargets()
   const specs = [objective, ...constraints.map(({ target }) => target)]
@@ -88,5 +86,5 @@ export function createTeamProblem(
     const failed = specs.findIndex((_, i) => !hasValue(problem, i))
     if (failed >= 0) throw new TeamTargetValueError(specs[failed])
   }
-  return { problem, evaluator, toAssignment, toTeam }
+  return { problem, evaluator, toAssignment }
 }

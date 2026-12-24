@@ -72,7 +72,7 @@ it('has the values of the calculator for any artifacts', () => {
   const { db, ids, teamId } = teamFixture()
   addArtifacts(db, 6)
   const constraint = { teamCharId: ids[1], customTarget: 'dmg' }
-  const { problem, evaluator, toTeam } = createTeamProblem(db, teamId, sum, [
+  const { problem, evaluator } = createTeamProblem(db, teamId, sum, [
     { target: constraint, minimum: 0 },
   ])
   expect(problem.members[0].slots.map((slot) => slot.length)).toEqual(
@@ -89,7 +89,8 @@ it('has the values of the calculator for any artifacts', () => {
       ])
     )
     const exact = evaluator.evaluate(assignment, true)
-    const [objective, minimum] = valuesOf(problem, toTeam(assignment))
+    const team = ids.map((id) => assignment[id])
+    const [objective, minimum] = valuesOf(problem, team)
     expect(objective / exact.objective).toBeCloseTo(1, 12)
     expect(minimum / exact.constraints[0]).toBeCloseTo(1, 12)
   }
@@ -122,13 +123,13 @@ it('searches the team as it was at the start', async () => {
   addArtifacts(db, 6)
   // members that want the same few artifacts would take long to settle
   const sum = { expression: '[Mitya: dmg] + 2 * [Odette: dmg]' }
-  const search = async (start?: TeamAssignment, onEvent?: () => void) => {
+  const search = async (onEvent?: () => void) => {
     const events: TeamSearchProgress[] = []
     for await (const event of searchTeam(
       db,
       teamId,
       { objective: sum, constraints: [] },
-      { createWorker: hostedWorker, start }
+      { createWorker: hostedWorker }
     )) {
       events.push(event)
       onEvent?.()
@@ -147,11 +148,8 @@ it('searches the team as it was at the start', async () => {
 
   // the inventory changes while the search is running
   const used = Object.values(best!.assignment).flat()
-  const again = await search(best!.assignment, () => {
+  const again = await search(() => {
     for (const id of used) db.arts.remove(id)
   })
-  expect(again[0].best).toEqual(best)
   expect(again.at(-1)).toEqual(events.at(-1))
-  // builds with artifacts that are gone are no longer a start
-  expect((await search(best!.assignment))[0].best).toBeUndefined()
 })
