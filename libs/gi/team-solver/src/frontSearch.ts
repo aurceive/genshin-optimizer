@@ -375,7 +375,7 @@ export function createFrontSearch(model: TeamModel) {
 
   const lo = new Float64Array(total)
   const hi = new Float64Array(total)
-  function boundOf(trees: readonly Range[]): number {
+  function boundOf(trees: readonly FrontTree[]): number {
     trees.forEach((tree, m) => {
       place(lo, hi, m, tree)
     })
@@ -420,6 +420,33 @@ export function createFrontSearch(model: TeamModel) {
       } else
         yield { value: top.value, points: top.item.map(({ point }) => point!) }
     }
+  }
+
+  /** Whether any team reaches a minimum, whatever its other values are. */
+  function* reachable(c: number): SearchSteps<boolean> {
+    const target = model.targets[c + 1]
+    const { search } = createFrontSearch({
+      ...model,
+      targets: [target],
+      minima: [],
+      directions: inputDirections([target], keys, boxLo, boxHi),
+    })!
+    const minimum = model.minima[c]
+    // a little less, since only what beats a record is a team
+    const record =
+      minimum - 4 * BOUND_TOLERANCE * Math.max(1, Math.abs(minimum))
+    let reached = false
+    const steps = search({
+      record: () => record,
+      onTeam: () => {
+        reached = true
+      },
+    })
+    for (const _ of steps) {
+      if (reached) break
+      yield undefined
+    }
+    return reached
   }
 
   /**
@@ -567,16 +594,11 @@ export function createFrontSearch(model: TeamModel) {
         hi: outHi.slice(offsets[m], offsets[m] + list.length),
       })
     )
-    let ranges: Range[] | undefined
-    if (floors.length) {
-      // Without any team there is no record to leave out builds, so see at once
-      // whether a minimum is out of reach.
-      ranges = outputs.map((_, m) => outputRange(m))
-      if (boundOf(ranges) === Number.NEGATIVE_INFINITY) return
-      yield undefined
-    }
+    // Without any team there is no record to leave out builds, so a minimum out
+    // of reach would take long to notice.
+    for (const [c] of floors.entries()) if (!(yield* reachable(c))) return
     // A weak record leaves out little, so look for a good team first.
-    const draft = createBranches(ranges ?? box, DRAFT_BEAM)
+    const draft = createBranches(box, DRAFT_BEAM)
     yield* draft.add(none)
     yield undefined
     for (let i = 0; i < DRAFT_STEPS; i++) {
@@ -584,7 +606,7 @@ export function createFrontSearch(model: TeamModel) {
       yield undefined
     }
 
-    ranges ??= outputs.map((_, m) => outputRange(m))
+    const ranges = outputs.map((_, m) => outputRange(m))
     yield undefined
     const exact = createBranches(ranges)
     // Small fronts first: what they really reach narrows the larger ones. A
