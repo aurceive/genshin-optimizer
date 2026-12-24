@@ -375,7 +375,7 @@ export function createFrontSearch(model: TeamModel) {
 
   const lo = new Float64Array(total)
   const hi = new Float64Array(total)
-  function boundOf(trees: readonly FrontTree[]): number {
+  function boundOf(trees: readonly Range[]): number {
     trees.forEach((tree, m) => {
       place(lo, hi, m, tree)
     })
@@ -567,8 +567,16 @@ export function createFrontSearch(model: TeamModel) {
         hi: outHi.slice(offsets[m], offsets[m] + list.length),
       })
     )
+    let ranges: Range[] | undefined
+    if (floors.length) {
+      // Without any team there is no record to leave out builds, so see at once
+      // whether a minimum is out of reach.
+      ranges = outputs.map((_, m) => outputRange(m))
+      if (boundOf(ranges) === Number.NEGATIVE_INFINITY) return
+      yield undefined
+    }
     // A weak record leaves out little, so look for a good team first.
-    const draft = createBranches(box, DRAFT_BEAM)
+    const draft = createBranches(ranges ?? box, DRAFT_BEAM)
     yield* draft.add(none)
     yield undefined
     for (let i = 0; i < DRAFT_STEPS; i++) {
@@ -576,7 +584,7 @@ export function createFrontSearch(model: TeamModel) {
       yield undefined
     }
 
-    const ranges = outputs.map((_, m) => outputRange(m))
+    ranges ??= outputs.map((_, m) => outputRange(m))
     yield undefined
     const exact = createBranches(ranges)
     // Small fronts first: what they really reach narrows the larger ones. A

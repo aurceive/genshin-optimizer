@@ -59,7 +59,14 @@ describe('model of a problem', () => {
     for (let seed = 1; seed <= 60; seed++) {
       const { problem } = randomProblem(seed * 7919, 2, 3)
       const model = createTeamModel(problem)
-      const values = problem.inputs.map(() => Math.floor(next() * 9))
+      // of a team, since other values are never asked for
+      const values = problem.inputs.map(() => 0)
+      for (const { slots } of problem.members)
+        for (const artifacts of slots)
+          for (const [input, value] of artifacts[
+            Math.floor(next() * artifacts.length)
+          ].values)
+            values[input] += value
       const named = Object.fromEntries(
         problem.inputs.map(({ key }, i) => [key, values[i]])
       )
@@ -78,7 +85,21 @@ describe('model of a problem', () => {
         { key: 'atk', member: 0 },
         { key: 'A', member: 0, set: 'A' },
       ],
-      members: [{ slots: [[], [], [], [], []] }],
+      members: [
+        {
+          slots: [0, 1, 2, 3, 4].map((slot) => [
+            {
+              id: `a${slot}`,
+              set: 'A',
+              values: [
+                [0, 5],
+                [1, 1],
+              ],
+            },
+            { id: `b${slot}`, set: 'B', values: [] },
+          ]),
+        },
+      ],
     })
     const atk = dynRead('atk')
     const count = dynRead('A')

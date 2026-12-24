@@ -3,6 +3,7 @@ import { BOUND_TOLERANCE, compileIntervalTargets } from './bounds.js'
 import { compileTargets } from './compile.js'
 import { inputDirections } from './monotonicity.js'
 import { setsAllowed, type TeamProblem } from './problem.js'
+import { simplifyTargets } from './simplify.js'
 
 const SLOTS = 5
 const ANY_COUNT: ReadonlySet<number> = new Set([0, 1, 2, 3, 4, 5])
@@ -21,6 +22,7 @@ export type TeamModel = {
   }
   /** Is a complete build with these sets allowed? */
   setsAllowed: (member: number, sets: readonly string[]) => boolean
+  /** Of the problem, without what cancels out. */
   targets: readonly OptNode[]
   keys: readonly string[]
   /** The member an input belongs to. */
@@ -55,7 +57,7 @@ export type TeamModel = {
 }
 
 export function createTeamModel(problem: TeamProblem): TeamModel {
-  const { targets, inputs, members, minima } = problem
+  const { inputs, members, minima } = problem
   const inputCount = inputs.length
   const keys = inputs.map(({ key }) => key)
   const keyIndex = new Map(keys.map((key, i) => [key, i]))
@@ -74,6 +76,10 @@ export function createTeamModel(problem: TeamProblem): TeamModel {
     )
   )
   const { lo, hi } = reachableInputs(problem)
+  const targets = simplifyTargets(problem.targets, (key) => {
+    const k = keyIndex.get(key)!
+    return [lo[k], hi[k]]
+  })
   const rules = members.map(({ rules }) => {
     const sets = new Map(
       Object.entries(rules?.sets ?? {}).map(([set, counts]) => [

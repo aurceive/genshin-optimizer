@@ -63,4 +63,22 @@ describe('front search', () => {
     },
     300_000
   )
+
+  it('sees at once that a minimum is out of reach', () => {
+    for (let seed = 1, done = 0; done < 5; seed++) {
+      const { problem, teams } = randomProblem(seed * 7919, 2, 3)
+      const constraints = [...teams()].map(([, constraint]) => constraint)
+      if (problem.targets.length < 2 || !constraints.length) continue
+      done++
+      const most = Math.max(...constraints)
+      problem.minima = [most + 10 * Math.abs(most) + 1000]
+      const onTeam = vi.fn()
+      const log = vi.fn()
+      const { search } = createFrontSearch(createTeamModel(problem))!
+      for (const _ of search({ record: () => undefined, onTeam, log }));
+      expect(onTeam).not.toHaveBeenCalled()
+      // not even one front
+      expect(log).not.toHaveBeenCalled()
+    }
+  })
 })
