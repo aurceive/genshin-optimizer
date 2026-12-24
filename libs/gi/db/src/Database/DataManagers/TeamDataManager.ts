@@ -7,10 +7,12 @@ import {
 import type {
   ArtifactSetKey,
   ArtifactSlotKey,
+  CharacterKey,
   MainStatKey,
 } from '@genshin-optimizer/gi/consts'
 import {
   allArtifactSlotKeys,
+  allCharacterKeys,
   allElementWithPhyKeys,
   charKeyToLocCharKey,
 } from '@genshin-optimizer/gi/consts'
@@ -50,7 +52,68 @@ export interface Team {
     reaction: { [key: string]: string }
   }
   loadoutData: Array<LoadoutDatum | undefined>
+  /** Team-level targets: expressions over the members' custom targets. */
+  teamTargets?: TeamMultiTarget[]
+  /** What the team optimizer searches for. */
+  teamOptimize?: TeamOptimizeSettings
   lastEdit: number
+}
+export interface TeamMultiTarget {
+  name: string
+  /** e.g. `[Mitya: DMG*ERM] + [Odette: DMG]`; see `parseTeamExpression` */
+  expression: string
+}
+/**
+ * A target of the team optimizer, by name: a member's custom target or a team
+ * target. Names survive an export and an edit of the expression; IDs and
+ * expressions would not.
+ */
+export type TeamTargetRef =
+  | { character: CharacterKey; target: string }
+  | { teamTarget: string }
+/** A row being edited may still miss its target or minimum. */
+export type TeamOptimizeConstraint = {
+  target?: TeamTargetRef
+  minimum?: number
+}
+export type TeamOptimizeSettings = {
+  objective?: TeamTargetRef
+  constraints: TeamOptimizeConstraint[]
+}
+
+function validateTargetRef(obj: unknown): TeamTargetRef | undefined {
+  if (!obj || typeof obj !== 'object') return undefined
+  const { teamTarget, character, target } = obj as Record<string, unknown>
+  if (typeof teamTarget === 'string') return { teamTarget }
+  if (
+    typeof target === 'string' &&
+    allCharacterKeys.includes(character as CharacterKey)
+  )
+    return { character: character as CharacterKey, target }
+  return undefined
+}
+
+function validateTeamOptimize(obj: unknown): TeamOptimizeSettings | undefined {
+  if (!obj || typeof obj !== 'object') return undefined
+  const { objective, constraints } = obj as Record<string, unknown>
+  const validObjective = validateTargetRef(objective)
+  return {
+    ...(validObjective && { objective: validObjective }),
+    constraints: (Array.isArray(constraints) ? constraints : []).flatMap(
+      (row) => {
+        if (!row || typeof row !== 'object') return []
+        const { target, minimum } = row as Record<string, unknown>
+        const validTarget = validateTargetRef(target)
+        return [
+          {
+            ...(validTarget && { target: validTarget }),
+            ...(typeof minimum === 'number' &&
+              Number.isFinite(minimum) && { minimum }),
+          },
+        ]
+      }
+    ),
+  }
 }
 export type LoadoutExportSetting = {
   convertEquipped: boolean
@@ -93,6 +156,8 @@ export class TeamDataManager extends DataManager<
       enemyOverride,
       conditional,
       loadoutData,
+      teamTargets,
+      teamOptimize,
       lastEdit,
     } = obj as Team
     if (typeof name !== 'string') name = this.newName()
@@ -203,6 +268,17 @@ export class TeamDataManager extends DataManager<
     }
 
     if (typeof lastEdit !== 'number') lastEdit = Date.now()
+    if (!Array.isArray(teamTargets)) teamTargets = []
+    teamTargets = teamTargets.flatMap((target) =>
+      target &&
+      typeof target === 'object' &&
+      typeof target.name === 'string' &&
+      typeof target.expression === 'string'
+        ? [{ name: target.name.slice(0, 200), expression: target.expression }]
+        : []
+    )
+
+    teamOptimize = validateTeamOptimize(teamOptimize)
 
     return {
       name,
@@ -210,6 +286,8 @@ export class TeamDataManager extends DataManager<
       enemyOverride,
       conditional,
       loadoutData,
+      teamTargets,
+      ...(teamOptimize && { teamOptimize }),
       lastEdit,
     }
   }
