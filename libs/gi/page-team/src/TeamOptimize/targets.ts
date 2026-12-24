@@ -1,3 +1,4 @@
+import type { CharacterKey } from '@genshin-optimizer/gi/consts'
 import type {
   ArtCharDatabase,
   TeamOptimizeSettings,
@@ -26,23 +27,32 @@ function members(database: ArtCharDatabase, teamId: string) {
   })
 }
 
-/** Everything that can be searched for: team targets first, then members'. */
-export function teamTargetRefs(
+/** Everything that can be searched for: the team's targets, then members'. */
+export function targetGroups(
   database: ArtCharDatabase,
   teamId: string
-): TeamTargetRef[] {
-  const refs: TeamTargetRef[] = [
-    ...(database.teams.get(teamId)?.teamTargets ?? []).map(({ name }) => ({
-      teamTarget: name,
-    })),
-    ...members(database, teamId).flatMap(({ teamChar }) =>
-      teamChar.customMultiTargets.map(({ name }) => ({
-        character: teamChar.key,
-        target: name,
-      }))
-    ),
+): { character?: CharacterKey; targets: TeamTargetRef[] }[] {
+  const unique = (refs: TeamTargetRef[]) => [
+    ...new Map(refs.map((ref) => [targetKey(ref), ref])).values(),
   ]
-  return [...new Map(refs.map((ref) => [targetKey(ref), ref])).values()]
+  return [
+    {
+      targets: unique(
+        (database.teams.get(teamId)?.teamTargets ?? []).map(({ name }) => ({
+          teamTarget: name,
+        }))
+      ),
+    },
+    ...members(database, teamId).map(({ teamChar }) => ({
+      character: teamChar.key,
+      targets: unique(
+        teamChar.customMultiTargets.map(({ name }) => ({
+          character: teamChar.key,
+          target: name,
+        }))
+      ),
+    })),
+  ].filter(({ targets }) => targets.length)
 }
 
 /** The search's form of a named target; undefined if it no longer exists. */
@@ -101,8 +111,8 @@ export function searchConfig(
   const constraints: TeamSearchConfig['constraints'] = []
   for (const { target, minimum } of settings.constraints) {
     const spec = target && targetSpec(database, teamId, target)
-    if (!spec || minimum === undefined) return undefined
-    constraints.push({ target: spec, minimum })
+    if (!spec) return undefined
+    constraints.push({ target: spec, minimum: minimum ?? 0 })
   }
   return { objective, constraints }
 }

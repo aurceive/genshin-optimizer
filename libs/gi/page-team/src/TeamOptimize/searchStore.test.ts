@@ -1,3 +1,4 @@
+import { createFinishAlert } from './finishAlert'
 import { teamFixture } from './fixture.test-util'
 import { createTeamSearchStore, type TeamSearchRunner } from './searchStore'
 
@@ -106,4 +107,22 @@ it('saves nothing without a team, unless there is none', async () => {
   expect(none.database.teamOptResults.values).toMatchObject([
     { status: 'proven' },
   ])
+})
+
+it('tells when a search ends, but not when it was stopped', async () => {
+  const { store, request } = setup(async function* ({ threads }) {
+    yield { status: threads === 1 ? 'proven' : 'stopped' }
+  })
+  const alert = vi.fn()
+  const finishAlert = createFinishAlert(store, alert)
+  store.start(request)
+  await finished(store)
+  expect(alert).not.toHaveBeenCalled()
+  finishAlert.set('done')
+  store.start({ ...request, threads: 2 })
+  await finished(store)
+  expect(alert).not.toHaveBeenCalled()
+  store.start(request)
+  await finished(store)
+  expect(alert.mock.calls).toEqual([['done']])
 })

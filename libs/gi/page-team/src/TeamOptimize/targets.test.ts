@@ -3,8 +3,8 @@ import {
   renameTeamTarget,
   searchConfig,
   settingsFromConfig,
+  targetGroups,
   targetSpec,
-  teamTargetRefs,
 } from './targets'
 
 const mitya = { character: 'Mitya', target: 'burst' } as const
@@ -20,10 +20,10 @@ function fixture() {
 
 it('offers team targets and then the targets of every member', () => {
   const { database, teamId } = fixture()
-  expect(teamTargetRefs(database, teamId)).toEqual([
-    { teamTarget: 'sum' },
-    mitya,
-    odette,
+  expect(targetGroups(database, teamId)).toEqual([
+    { targets: [{ teamTarget: 'sum' }] },
+    { character: 'Mitya', targets: [mitya] },
+    { character: 'Odette', targets: [odette] },
   ])
 })
 
@@ -52,7 +52,7 @@ it('gives the search its inputs only when the settings are complete', () => {
   expect(
     searchConfig(database, teamId, {
       objective: mitya,
-      constraints: [{ target: odette }],
+      constraints: [{ minimum: 1 }],
     })
   ).toBeUndefined()
   expect(

@@ -1,5 +1,13 @@
-import { useDataManagerEntries } from '@genshin-optimizer/common/database-ui'
-import { CardThemed, DropdownButton } from '@genshin-optimizer/common/ui'
+import {
+  useDataManagerEntries,
+  useDataManagerValues,
+} from '@genshin-optimizer/common/database-ui'
+import { useMediaQueryUp } from '@genshin-optimizer/common/react-util'
+import {
+  BootstrapTooltip,
+  CardThemed,
+  DropdownButton,
+} from '@genshin-optimizer/common/ui'
 import { range, timeString } from '@genshin-optimizer/common/util'
 import type {
   TeamOptimizeSettings,
@@ -7,16 +15,14 @@ import type {
 } from '@genshin-optimizer/gi/db'
 import { useDatabase } from '@genshin-optimizer/gi/db-ui'
 import {
-  exportTeamProblem,
   type TeamSearchProgress,
   TeamTargetValueError,
-  teamProblemFileName,
   useNumWorkers,
 } from '@genshin-optimizer/gi/ui'
 import CloseIcon from '@mui/icons-material/Close'
 import DeleteForeverIcon from '@mui/icons-material/DeleteForever'
-import DownloadIcon from '@mui/icons-material/Download'
-import MoreVertIcon from '@mui/icons-material/MoreVert'
+import NotificationsActiveIcon from '@mui/icons-material/NotificationsActive'
+import NotificationsOffIcon from '@mui/icons-material/NotificationsOff'
 import TrendingUpIcon from '@mui/icons-material/TrendingUp'
 import {
   Alert,
@@ -24,9 +30,9 @@ import {
   Button,
   ButtonGroup,
   CardContent,
+  Divider,
   IconButton,
   LinearProgress,
-  Menu,
   MenuItem,
   TextField,
   Typography,
@@ -37,8 +43,14 @@ import { formatValue } from './format'
 import ResultCard from './ResultCard'
 import type { TeamSearchRun } from './searchStore'
 import TargetLabel from './TargetLabel'
+import TeamTargetSelector from './TeamTargetSelector'
 import { searchConfig, settingsFromConfig, targetRef } from './targets'
-import { teamSearchStore, useTeamSearch } from './teamSearch'
+import {
+  finishAlert,
+  teamSearchStore,
+  useFinishAlert,
+  useTeamSearch,
+} from './teamSearch'
 
 /** Controls and progress of the search, and the best team below them. */
 export default function SearchSection({
@@ -50,7 +62,7 @@ export default function SearchSection({
   settings: TeamOptimizeSettings
   onSettings: (settings: TeamOptimizeSettings) => void
 }) {
-  const { t } = useTranslation(['page_team', 'page_character_optimize'])
+  const { t } = useTranslation(['page_character_optimize', 'page_team'])
   const database = useDatabase()
   const run = useTeamSearch((run) =>
     run?.database === database && run.teamId === teamId ? run : undefined
@@ -62,9 +74,11 @@ export default function SearchSection({
   )
   const [threads, nativeThreads, setThreads] = useNumWorkers()
   const [selectedId, setSelectedId] = useState('')
-  const [invalid, setInvalid] = useState('')
-  const [menu, setMenu] = useState<HTMLElement | null>(null)
-  useEffect(() => setInvalid(''), [settings])
+  const notifies = useFinishAlert()
+  const isSM = ['xs', 'sm'].includes(useMediaQueryUp())
+  // the targets may be gone since they were chosen
+  useDataManagerValues(database.teamChars)
+  const ready = !!searchConfig(database, teamId, settings)
   const saved = useDataManagerEntries(database.teamOptResults)
     .filter(([, result]) => result.teamId === teamId)
     .sort(([, a], [, b]) => b.timestamp - a.timestamp)
@@ -78,108 +92,112 @@ export default function SearchSection({
 
   function start() {
     const config = searchConfig(database, teamId, settings)
-    if (!config) {
-      setInvalid(t('teamOptimizer.invalidSettings'))
-      return
-    }
-    setInvalid('')
+    if (!config) return
     setSelectedId('')
     teamSearchStore.start({ database, teamId, config, threads })
   }
 
-  function exportProblem() {
-    setMenu(null)
-    const config = searchConfig(database, teamId, settings)
-    if (!config) {
-      setInvalid(t('teamOptimizer.invalidSettings'))
-      return
-    }
-    try {
-      const problem = exportTeamProblem(
-        database,
-        teamId,
-        config.objective,
-        config.constraints
-      )
-      const url = URL.createObjectURL(
-        new Blob([JSON.stringify(problem)], { type: 'application/json' })
-      )
-      const link = document.createElement('a')
-      link.href = url
-      link.download = teamProblemFileName(problem)
-      link.click()
-      URL.revokeObjectURL(url)
-    } catch (failure) {
-      setInvalid(failure instanceof Error ? failure.message : String(failure))
-    }
-  }
+  const targetSelector = (
+    <TeamTargetSelector
+      teamId={teamId}
+      target={settings.objective}
+      setTarget={(objective) => onSettings({ ...settings, objective })}
+      disabled={running}
+    />
+  )
 
   return (
     <>
-      <Box display="flex" gap={1} flexWrap="wrap">
-        <ButtonGroup>
-          <DropdownButton
-            disabled={running || otherRunning}
-            title={
-              <Trans
-                t={t}
-                i18nKey="page_character_optimize:thread"
-                count={threads}
-              >
-                {{ count: threads } as any} Threads
-              </Trans>
-            }
-          >
-            {range(1, nativeThreads)
-              .reverse()
-              .map((count) => (
-                <MenuItem key={count} onClick={() => setThreads(count)}>
-                  <Trans
-                    t={t}
-                    i18nKey="page_character_optimize:thread"
-                    count={count}
-                  >
-                    {{ count } as any} Threads
-                  </Trans>
-                </MenuItem>
-              ))}
-          </DropdownButton>
-          {running || otherRunning ? (
-            <Button
-              color="error"
-              startIcon={<CloseIcon />}
-              disabled={run?.stopping}
-              onClick={() => teamSearchStore.stop()}
-            >
-              {otherRunning
-                ? t('teamOptimizer.stopOther')
-                : t('teamOptimizer.stop')}
-            </Button>
-          ) : (
-            <Button
-              color="success"
-              startIcon={<TrendingUpIcon />}
-              onClick={start}
-            >
-              {t('teamOptimizer.start')}
-            </Button>
-          )}
-        </ButtonGroup>
-        <Box flexGrow={1} />
-        <IconButton
-          title={t('teamOptimizer.more')}
-          onClick={(e) => setMenu(e.currentTarget)}
+      {isSM && targetSelector}
+      <ButtonGroup>
+        {!isSM && targetSelector}
+        <DropdownButton
+          disabled={running || otherRunning || !ready}
+          sx={{ borderRadius: '4px 0px 0px 4px' }}
+          title={
+            <Trans t={t} i18nKey="thread" count={threads}>
+              {{ count: threads } as any} Threads
+            </Trans>
+          }
         >
-          <MoreVertIcon />
-        </IconButton>
-        <Menu anchorEl={menu} open={!!menu} onClose={() => setMenu(null)}>
-          <MenuItem onClick={exportProblem} disabled={running}>
-            <DownloadIcon sx={{ mr: 1 }} />
-            {t('teamOptimizer.exportProblem')}
+          <MenuItem>
+            <Typography variant="caption" color="info.main">
+              {t('threadDropdownDesc')}
+            </Typography>
           </MenuItem>
-        </Menu>
-      </Box>
-      {invalid && <Alert severity="error">{invalid}</Alert>}
+          <Divider />
+          {range(1, nativeThreads)
+            .reverse()
+            .map((count) => (
+              <MenuItem key={count} onClick={() => setThreads(count)}>
+                <Trans t={t} i18nKey="thread" count={count}>
+                  {{ count } as any} Threads
+                </Trans>
+              </MenuItem>
+            ))}
+        </DropdownButton>
+        <BootstrapTooltip placement="top" title={t('notifyTooltip')}>
+          <Box>
+            <Button
+              sx={{ borderRadius: 0 }}
+              color="warning"
+              disabled={!ready}
+              onClick={async () => {
+                await globalThis.Notification?.requestPermission()
+                finishAlert.set(
+                  notifies ? undefined : t('page_team:teamOptimizer.finished')
+                )
+              }}
+            >
+              {notifies ? (
+                <NotificationsActiveIcon />
+              ) : (
+                <NotificationsOffIcon />
+              )}
+            </Button>
+          </Box>
+        </BootstrapTooltip>
+        <BootstrapTooltip
+          placement="top"
+          title={
+            running || otherRunning || ready ? (
+              ''
+            ) : (
+              <Typography>
+                {settings.objective
+                  ? t('page_team:teamOptimizer.missingTarget')
+                  : t('selectTargetFirst')}
+              </Typography>
+            )
+          }
+        >
+          <span>
+            {running || otherRunning ? (
+              <Button
+                color="error"
+                startIcon={<CloseIcon />}
+                disabled={run?.stopping}
+                onClick={() => teamSearchStore.stop()}
+                sx={{ borderRadius: '0px 4px 4px 0px' }}
+              >
+                {otherRunning
+                  ? t('page_team:teamOptimizer.stopOther')
+                  : t('generateButton.cancel')}
+              </Button>
+            ) : (
+              <Button
+                color="success"
+                startIcon={<TrendingUpIcon />}
+                disabled={!ready}
+                onClick={start}
+                sx={{ borderRadius: '0px 4px 4px 0px' }}
+              >
+                {t('generateButton.generateBuilds')}
+              </Button>
+            )}
+          </span>
+        </BootstrapTooltip>
+      </ButtonGroup>
       {run?.error && (
         <Alert severity="error">
           <SearchError error={run.error} teamId={teamId} />
@@ -190,7 +208,9 @@ export default function SearchSection({
         !run.error &&
         !run.progress?.best &&
         run.progress?.status !== 'proven' && (
-          <Alert severity="info">{t('teamOptimizer.stoppedEarly')}</Alert>
+          <Alert severity="info">
+            {t('page_team:teamOptimizer.stoppedEarly')}
+          </Alert>
         )}
       {(running || progress) && (
         <ProgressCard run={live} progress={progress}>
@@ -200,7 +220,7 @@ export default function SearchSection({
                 select
                 fullWidth
                 size="small"
-                label={t('teamOptimizer.history')}
+                label={t('page_team:teamOptimizer.history')}
                 value={savedId ?? ''}
                 onChange={(e) => {
                   const chosen = saved.find(([id]) => id === e.target.value)
@@ -222,7 +242,7 @@ export default function SearchSection({
               </TextField>
               <IconButton
                 color="error"
-                title={t('teamOptimizer.deleteRun')}
+                title={t('page_team:teamOptimizer.deleteRun')}
                 onClick={() => {
                   if (!savedId) return
                   teamSearchStore.dismiss()

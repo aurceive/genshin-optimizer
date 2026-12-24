@@ -8,6 +8,7 @@ import { CharacterName } from '@genshin-optimizer/gi/ui'
 import { Alert, Box, Grid, Typography } from '@mui/material'
 import { memo, useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
+import ExportProblemMenu from './ExportProblemMenu'
 import { teamInputSummary } from './inputSummary'
 import MemberSettingsBase from './MemberSettings'
 import SearchSection from './SearchSection'
@@ -48,9 +49,16 @@ function TeamOptimizePage({ teamId }: { teamId: string }) {
 
   return (
     <Box display="flex" flexDirection="column" gap={1} p={1}>
-      <Typography variant="body2" color="text.secondary">
-        {t('teamOptimizer.description')}
-      </Typography>
+      <Box display="flex" gap={1} alignItems="flex-start">
+        <Typography variant="body2" color="text.secondary" flexGrow={1}>
+          {t('teamOptimizer.description')}
+        </Typography>
+        <ExportProblemMenu
+          teamId={teamId}
+          settings={settings}
+          disabled={running}
+        />
+      </Box>
       <InputNotices teamId={teamId} />
       <MemberSettings teamId={teamId} disabled={running} />
       <Grid container spacing={1}>
