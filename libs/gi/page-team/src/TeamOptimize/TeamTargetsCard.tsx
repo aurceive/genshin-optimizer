@@ -193,6 +193,8 @@ function TeamTargetRow({
     })
     hasCursor.current = true
     field.current?.setSelectionRange(next.caret, next.caret)
+    // to type on; a touch screen would open its keyboard over the chips
+    if (window.matchMedia('(pointer: fine)').matches) field.current?.focus()
   }
   const chipProps = {
     size: 'small',

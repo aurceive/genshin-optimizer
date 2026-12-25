@@ -1,5 +1,6 @@
 import type { ContainerProps, ModalProps } from '@mui/material'
-import { Container, Modal, styled } from '@mui/material'
+import { Container, Modal, Skeleton, styled } from '@mui/material'
+import { Suspense } from 'react'
 
 const ModalContainer = styled(Container)(() => ({
   display: 'flex',
@@ -32,7 +33,11 @@ export function ModalWrapper({
       {...props}
     >
       <ModalContainer sx={{ p: { xs: 1 } }} {...containerProps}>
-        {children}
+        {/* What the contents load must not replace the page behind them: it would
+        lose its scroll position. */}
+        <Suspense fallback={<Skeleton variant="rectangular" height={300} />}>
+          {children}
+        </Suspense>
       </ModalContainer>
     </Modal>
   )
