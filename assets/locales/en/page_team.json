@@ -26,7 +26,8 @@
   "teamSettings": {
     "tab": {
       "team": "Team Settings",
-      "char": "Character {{count}}"
+      "char": "Character {{count}}",
+      "optimize": "Team Optimization"
     },
     "alert": {
       "desc": "<strong>Teams</strong> are a container for 4 character loadouts. It provides a way for characters to apply team buffs, and configuration of enemy stats. Loadouts can be shared between teams.",
@@ -79,6 +80,104 @@
     "editNameDesc": "Edit Team Name & Description",
     "name": "Team Name",
     "desc": "Team Description"
+  },
+  "teamOptimizer": {
+    "description": "Finds the artifacts of all members at once, so that team buffs count. It builds from the inventory, not from the equipped builds, and keeps each loadout’s weapon.",
+    "input": {
+      "emptySlot": "no artifact of some slot passes their filters, so no team can be built.",
+      "shared": "Exclusions of any member apply to the whole team (excluded artifacts: {{artifacts}}, excluded owners: {{characters}}).",
+      "statMinimums": "Minimum stats: {{count}}",
+      "pool_one": "{{count}} artifact in the search",
+      "pool_other": "{{count}} artifacts in the search"
+    },
+    "assumedLevel": {
+      "title": "Assumed artifact level",
+      "tooltip": "The main stat of every artifact counts as at least that of this level; substats do not change. This applies to the whole team instead of the same setting of each character. For artifacts of a low level to be searched, widen the level filters of the members.",
+      "raised": "Raised to Lv. {{level}}: {{artifacts}}",
+      "result": "The main stats of the artifacts count as at least Lv. {{level}}"
+    },
+    "constraints": {
+      "title": "Team minimums",
+      "tooltip": "What a team must reach besides the target. The minimum stats of single members are in their settings.",
+      "remove": "Remove the minimum"
+    },
+    "noTargets": "Add a custom multi-target to a member (the button on their card) to have something to optimize.",
+    "missingTarget": "This target no longer exists. Choose another one.",
+    "teamTargetLabel": "Team",
+    "stopOther": "Stop the search of another team",
+    "finished": "The team search has finished.",
+    "more": "More",
+    "exportProblem": "Export the problem for debugging",
+    "history": "Saved searches",
+    "deleteRun": "Delete this saved search",
+    "elapsed": "Time",
+    "stoppedEarly": "The search was stopped before it found a team.",
+    "bestSoFar": "Best so far: {{value}}",
+    "limit": "No team can exceed {{value}}",
+    "status": {
+      "preparing": "Preparing the search…",
+      "searching": "Searching…",
+      "stopping": "Stopping…",
+      "proven": "Finished: no team is better.",
+      "noTeam": "Finished: no team fits these settings.",
+      "failed": "Failed",
+      "unproven": "Finished: this is the best team found, but it could not be proven.",
+      "stopped": "Stopped"
+    },
+    "result": {
+      "best": "Best team",
+      "bestFound": "Best team found",
+      "proven": "Proven",
+      "notProven": "Not proven",
+      "current": "now: {{value}}",
+      "save": "Save as builds",
+      "equip": "Equip",
+      "cancel": "Cancel",
+      "missingArtifacts": "Some artifacts of this result no longer exist in the database.",
+      "changed_zero": "No artifact changes",
+      "changed_one": "{{count}} artifact changes",
+      "changed_other": "{{count}} artifacts change",
+      "takenFrom": "Taken from:",
+      "buildName": "Build name",
+      "selectSaved": "Use the new builds in this team",
+      "saved": "Saved the builds “{{name}}”.",
+      "equipDescription_one": "{{count}} artifact will move to a member. Each member also gets the weapon of their loadout.",
+      "equipDescription_other": "{{count}} artifacts will move to the members. Each member also gets the weapon of their loadout.",
+      "keepCurrent": "First save what the members wear now as builds",
+      "previousName": "Before team optimization {{date}}",
+      "selectEquipped": "Use the equipped builds in this team",
+      "equipped": "The team is equipped.",
+      "outdated": "Outdated",
+      "outdatedHint": "Members’ settings, weapons or artifacts have changed since this search. The values are recomputed for these builds; run the search again to find the best team."
+    },
+    "teamTargets": {
+      "title": "Team targets",
+      "add": "Add",
+      "remove": "Remove team target",
+      "newName": "Team target",
+      "name": "Name",
+      "expression": "Expression",
+      "value": "With current builds",
+      "empty": "Optional: combine the targets of several members, for example to maximize their sum.",
+      "help": "Combine member targets: [Character: target], numbers, + - * /, min, max, avg, clamp(lo, hi, x), sum_fraction(a, b) = a / (a + b), threshold(x, t, pass, fail) = x >= t ? pass : fail. An empty expression is 0. A chip goes where the cursor is."
+    },
+    "member": {
+      "configure": "Configure",
+      "title": "Member settings",
+      "close": "Close",
+      "changeWeapon": "Change weapon",
+      "equippedWeaponHint": "This loadout uses the equipped weapon: changing it re-equips the character.",
+      "tcWeaponHint": "The weapon of a theorycraft build is set on the character’s page.",
+      "sets2": "2-piece",
+      "sets4": "4-piece",
+      "any": "any",
+      "none": "none",
+      "setsOfTotal": "{{allowed}} of {{total}}",
+      "level": "Artifact level",
+      "mainStats": "Main stats",
+      "multiTargets": "Multi-targets: {{count}}"
+    },
+    "noValue": "has no value in this team. Check the target with the current builds."
   },
   "loadout": {
     "edit": "Edit Loadout",
