@@ -1,5 +1,6 @@
 import type { ArtCharDatabase, TeamTargetSpec } from '@genshin-optimizer/gi/db'
 import { getTeamDataCalc } from '../hooks/useTeamData'
+import { artifactOverride, currentAssignment } from './assumedLevel'
 import { evaluateTeamExpression } from './expression'
 import { resolveTeamTargetSpec } from './target'
 
@@ -21,22 +22,20 @@ export function teamMemberTargets(database: ArtCharDatabase, teamId: string) {
 /**
  * Value of a team target with the members' current builds, or with the given
  * artifacts instead, computed by the standard team calculator (without the
- * optimizer's filters and set rules).
+ * optimizer's filters and set rules). Main stats count as of the assumed level
+ * at least.
  */
 export function evaluateCurrentTeamTarget(
   database: ArtCharDatabase,
   teamId: string,
   spec: TeamTargetSpec,
-  assignment?: Readonly<Record<string, readonly string[]>>
+  assignment: Readonly<Record<string, readonly string[]>> = currentAssignment(
+    database,
+    teamId
+  ),
+  assumedLevel = 0
 ): number {
-  const override =
-    assignment &&
-    Object.fromEntries(
-      Object.entries(assignment).map(([teamCharId, ids]) => [
-        teamCharId,
-        { art: ids.flatMap((id) => database.arts.get(id) ?? []) },
-      ])
-    )
+  const override = artifactOverride(database, assignment, assumedLevel)
   const members = teamMemberTargets(database, teamId)
   const { leaves, expression } = resolveTeamTargetSpec(spec, members)
   const values = new Map<string, number>()

@@ -40,7 +40,7 @@ export default function SearchSettingsCard({
   const setConstraints = (constraints: TeamOptimizeConstraint[]) =>
     onChange({ ...settings, constraints })
   return (
-    <CardThemed bgt="light" sx={{ height: '100%' }}>
+    <CardThemed bgt="light" sx={{ flexGrow: 1 }}>
       <CardContent sx={{ display: 'flex', justifyContent: 'space-between' }}>
         <Typography sx={{ fontWeight: 'bold' }}>
           {t('teamOptimizer.constraints.title')}

@@ -8,6 +8,7 @@ import { CharacterName } from '@genshin-optimizer/gi/ui'
 import { Alert, Box, Grid, Typography } from '@mui/material'
 import { memo, useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
+import AssumedLevelCard from './AssumedLevelCard'
 import ExportProblemMenu from './ExportProblemMenu'
 import { teamInputSummary } from './inputSummary'
 import MemberSettingsBase from './MemberSettings'
@@ -62,7 +63,17 @@ function TeamOptimizePage({ teamId }: { teamId: string }) {
       <InputNotices teamId={teamId} />
       <MemberSettings teamId={teamId} disabled={running} />
       <Grid container spacing={1}>
-        <Grid item xs={12} md={6}>
+        <Grid
+          item
+          xs={12}
+          md={6}
+          sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}
+        >
+          <AssumedLevelCard
+            settings={settings}
+            onChange={setSettings}
+            disabled={running}
+          />
           <SearchSettingsCard
             teamId={teamId}
             settings={settings}

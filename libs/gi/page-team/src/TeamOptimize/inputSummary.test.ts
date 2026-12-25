@@ -22,12 +22,14 @@ it('reports the pool of every member and the settings it leaves out', () => {
   database.arts.set(members[0].artifactIds[0], { level: 4 })
   database.optConfigs.set(config(0), {
     levelLow: 0,
-    mainStatAssumptionLevel: 20,
     statFilters: { '["hp"]': [{ value: 1000, disabled: false }] },
     artExclusion: [members[1].artifactIds[1]],
   })
   database.optConfigs.set(config(1), {
     mainStatKeys: { sands: ['eleMas'], goblet: [], circlet: [] },
+  })
+  database.teams.set(teamId, {
+    teamOptimize: { constraints: [], assumedLevel: 8 },
   })
   const { members: inputs, excludedArtifacts } = teamInputSummary(
     database,

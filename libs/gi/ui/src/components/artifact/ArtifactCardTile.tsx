@@ -23,11 +23,13 @@ export function ArtifactCardTile({
   slotKey,
   ownLocation,
   highlight = false,
+  mainStatAssumptionLevel = 0,
 }: {
   artifactId: string | undefined
   slotKey: ArtifactSlotKey
   ownLocation: LocationCharacterKey
   highlight?: boolean
+  mainStatAssumptionLevel?: number
 }) {
   const art = useArtifact(artifactId)
   const database = useDatabase()
@@ -35,6 +37,10 @@ export function ArtifactCardTile({
   const element = allElementWithPhyKeys.find((ele) =>
     art?.mainStatKey.includes(ele)
   )
+  const mainStatLevel = art
+    ? Math.max(Math.min(mainStatAssumptionLevel, art.rarity * 4), art.level)
+    : 0
+  const isAssumed = !!art && mainStatLevel > art.level
   return (
     <CardThemed
       sx={{
@@ -91,11 +97,18 @@ export function ArtifactCardTile({
             <Chip
               size="small"
               icon={<StatIcon statKey={art.mainStatKey} />}
-              label={getMainStatDisplayStr(
-                art.mainStatKey,
-                art.rarity,
-                art.level
-              )}
+              label={
+                <Box
+                  component="span"
+                  color={isAssumed ? 'warning.main' : undefined}
+                >
+                  {getMainStatDisplayStr(
+                    art.mainStatKey,
+                    art.rarity,
+                    mainStatLevel
+                  )}
+                </Box>
+              }
               sx={{
                 position: 'absolute',
                 bottom: 2,

@@ -30,9 +30,10 @@ export function artifactInputKey(
 /** What an artifact adds to the inputs of a member, by their keys. */
 export function artifactInputs(
   teamCharId: string,
-  artifact: ICachedArtifact
+  artifact: ICachedArtifact,
+  assumedLevel = 0
 ): [key: string, value: number][] {
-  const { art, artSet } = dataObjForArtifact(artifact)
+  const { art, artSet } = dataObjForArtifact(artifact, assumedLevel)
   return (['art', 'artSet'] as const).flatMap((kind) =>
     Object.entries((kind === 'art' ? art : artSet) ?? {}).flatMap(
       ([key, node]): [string, number][] => {

@@ -3,7 +3,6 @@ import {
   useDataManagerValues,
 } from '@genshin-optimizer/common/database-ui'
 import { CardThemed, ModalWrapper, SqBadge } from '@genshin-optimizer/common/ui'
-import { notEmpty } from '@genshin-optimizer/common/util'
 import {
   allArtifactSlotKeys,
   charKeyToLocCharKey,
@@ -17,7 +16,9 @@ import { useDatabase, useDBMeta, useTeam } from '@genshin-optimizer/gi/db-ui'
 import {
   ArtifactCardTile,
   ArtifactSetBadges,
+  artifactOverride,
   CharacterName,
+  currentAssignment,
   DataContext,
   evaluateCurrentTeamTarget,
   FieldDisplayList,
@@ -80,7 +81,14 @@ function ResultCard({ teamId, best, config, proven }: ResultProps) {
   const [done, setDone] = useState('')
   const current = useMemo(() => {
     try {
-      return evaluateCurrentTeamTarget(database, teamId, config.objective)
+      // like for like: the found builds count at the assumed level as well
+      return evaluateCurrentTeamTarget(
+        database,
+        teamId,
+        config.objective,
+        undefined,
+        config.assumedLevel
+      )
     } catch {
       return undefined
     }
@@ -96,7 +104,13 @@ function ResultCard({ teamId, best, config, proven }: ResultProps) {
     if (!complete) return asSearched
     try {
       const value = (spec: TeamTargetSpec) =>
-        evaluateCurrentTeamTarget(database, teamId, spec, best.assignment)
+        evaluateCurrentTeamTarget(
+          database,
+          teamId,
+          spec,
+          best.assignment,
+          config.assumedLevel
+        )
       const found = {
         objective: value(config.objective),
         constraints: config.constraints.map(({ target }) => value(target)),
@@ -106,7 +120,12 @@ function ResultCard({ teamId, best, config, proven }: ResultProps) {
       return {
         found,
         outdated:
-          !assignmentAllowed(database, teamId, best.assignment) ||
+          !assignmentAllowed(
+            database,
+            teamId,
+            best.assignment,
+            config.assumedLevel
+          ) ||
           differs(found.objective, best.value.objective) ||
           found.constraints.some((now, i) =>
             differs(now, best.value.constraints[i])
@@ -208,6 +227,13 @@ function ResultCard({ teamId, best, config, proven }: ResultProps) {
             {formatValue(minimum)})
           </Typography>
         ))}
+        {!!config.assumedLevel && (
+          <Typography variant="body2" color="warning.main">
+            {t('teamOptimizer.assumedLevel.result', {
+              level: config.assumedLevel,
+            })}
+          </Typography>
+        )}
         {outdated && (
           <Alert severity="warning">
             {t('teamOptimizer.result.outdatedHint')}
@@ -237,6 +263,7 @@ function ResultCard({ teamId, best, config, proven }: ResultProps) {
                       teamId={teamId}
                       loadout={loadout}
                       assignment={best.assignment}
+                      assumedLevel={config.assumedLevel}
                     />
                   </Grid>
                 )
@@ -293,10 +320,12 @@ function MemberResult({
   teamId,
   loadout,
   assignment,
+  assumedLevel,
 }: {
   teamId: string
   loadout: LoadoutDatum
   assignment: TeamAssignment
+  assumedLevel: number | undefined
 }) {
   const { t } = useTranslation('page_team')
   const database = useDatabase()
@@ -312,7 +341,7 @@ function MemberResult({
     [database, ids, arts]
   )
   // also follows the weapons, which the weapon tile shows
-  const data = useMemberData(teamId, teamCharId, assignment)
+  const data = useMemberData(teamId, teamCharId, assignment, assumedLevel)
 
   const added = allArtifactSlotKeys.filter(
     (slot, i) => currentIds[slot] !== ids[i]
@@ -343,6 +372,7 @@ function MemberResult({
                 slotKey={slot}
                 ownLocation={ownLocation}
                 highlight={currentIds[slot] !== ids[i]}
+                mainStatAssumptionLevel={assumedLevel}
               />
             </Grid>
           ))}
@@ -360,7 +390,8 @@ function MemberResult({
 function useMemberData(
   teamId: string,
   teamCharId: string,
-  assignment: TeamAssignment
+  assignment: TeamAssignment,
+  assumedLevel: number | undefined
 ) {
   const database = useDatabase()
   const { gender } = useDBMeta()
@@ -373,21 +404,17 @@ function useMemberData(
     const characterKey = database.teamChars.get(teamCharId)?.key
     if (!characterKey) return undefined
     // every member changes: team buffs depend on the others' builds
-    const override = Object.fromEntries(
-      Object.entries(assignment).map(([id, ids]) => [
-        id,
-        { art: ids.map((art) => database.arts.get(art)).filter(notEmpty) },
-      ])
-    )
-    const next = getTeamDataCalc(
-      database,
-      teamId,
-      gender,
-      teamCharId,
-      0,
-      override
-    )
-    const current = getTeamDataCalc(database, teamId, gender, teamCharId)
+    const calculate = (assignment: TeamAssignment) =>
+      getTeamDataCalc(
+        database,
+        teamId,
+        gender,
+        teamCharId,
+        0,
+        artifactOverride(database, assignment, assumedLevel)
+      )
+    const next = calculate(assignment)
+    const current = calculate(currentAssignment(database, teamId))
     const data = next?.[characterKey]?.target
     return next && data
       ? { data, teamData: next, compareData: current?.[characterKey]?.target }
@@ -398,6 +425,7 @@ function useMemberData(
     teamId,
     teamCharId,
     assignment,
+    assumedLevel,
     team,
     teamChars,
     arts,

@@ -34,7 +34,8 @@ export default function ExportProblemMenu({
         database,
         teamId,
         config.objective,
-        config.constraints
+        config.constraints,
+        config.assumedLevel
       )
       const url = URL.createObjectURL(
         new Blob([JSON.stringify(problem)], { type: 'application/json' })

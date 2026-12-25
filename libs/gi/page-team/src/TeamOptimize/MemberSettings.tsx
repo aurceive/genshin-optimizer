@@ -27,7 +27,6 @@ import {
 } from '@genshin-optimizer/gi/ui'
 import SettingsIcon from '@mui/icons-material/Settings'
 import {
-  Alert,
   Box,
   Button,
   CardContent,
@@ -76,6 +75,7 @@ export default function MemberSettings({
                 input={inputs.find(
                   ({ teamCharId }) => teamCharId === loadout.teamCharId
                 )}
+                assumedLevel={team?.teamOptimize?.assumedLevel}
                 selected={loadout.teamCharId === selected}
                 onConfigure={() =>
                   setSelected(
@@ -108,12 +108,14 @@ function MemberSummary({
   teamId,
   loadout,
   input,
+  assumedLevel,
   selected,
   onConfigure,
 }: {
   teamId: string
   loadout: LoadoutDatum
   input: MemberInput | undefined
+  assumedLevel: number | undefined
   selected: boolean
   onConfigure: () => void
 }) {
@@ -197,12 +199,13 @@ function MemberSummary({
         <Typography variant="body2" color="text.secondary">
           {t('teamOptimizer.input.pool', { count: input?.artifacts ?? 0 })}
         </Typography>
-        {!!input?.belowAssumedLevel && (
-          <Alert severity="warning">
-            {t('teamOptimizer.input.assumedLevel', {
-              count: input.belowAssumedLevel,
+        {!!assumedLevel && (
+          <Typography variant="body2" color="text.secondary">
+            {t('teamOptimizer.assumedLevel.raised', {
+              level: assumedLevel,
+              artifacts: input?.belowAssumedLevel ?? 0,
             })}
-          </Alert>
+          </Typography>
         )}
       </CardContent>
       <Button

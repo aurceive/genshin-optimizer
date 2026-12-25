@@ -24,18 +24,23 @@ export class TeamTargetValueError extends Error {
   }
 }
 
-/** The search for a team's builds as numbers, for `solveTeam`. */
+/**
+ * The search for a team's builds as numbers, for `solveTeam`. Main stats count
+ * as of the assumed level at least.
+ */
 export function createTeamProblem(
   database: ArtCharDatabase,
   teamId: string,
   objective: TeamTargetSpec,
-  constraints: readonly TeamConstraint[]
+  constraints: readonly TeamConstraint[],
+  assumedLevel = 0
 ) {
   const evaluator = createTeamEvaluator(
     database,
     teamId,
     objective,
-    constraints
+    constraints,
+    assumedLevel
   )
   const { members, domains, setRules } = evaluator
   const toAssignment = (team: Team): TeamAssignment =>
@@ -76,7 +81,7 @@ export function createTeamProblem(
           domains[teamCharId][slot].map((artifact) => ({
             id: artifact.id,
             set: artifact.setKey,
-            values: artifactInputs(teamCharId, artifact).flatMap(
+            values: artifactInputs(teamCharId, artifact, assumedLevel).flatMap(
               ([key, value]): [number, number][] => {
                 const input = inputIndex.get(key)
                 return input !== undefined && value ? [[input, value]] : []

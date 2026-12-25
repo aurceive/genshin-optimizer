@@ -112,7 +112,8 @@ export function searchConfig(
     if (!spec) return undefined
     constraints.push({ target: spec, minimum: minimum ?? 0 })
   }
-  return { objective, constraints }
+  const { assumedLevel } = settings
+  return { objective, constraints, ...(assumedLevel && { assumedLevel }) }
 }
 
 /**
@@ -130,7 +131,8 @@ export function settingsFromConfig(
     minimum,
   }))
   if (!objective || constraints.some(({ target }) => !target)) return undefined
-  return { objective, constraints }
+  const { assumedLevel } = config
+  return { objective, constraints, ...(assumedLevel && { assumedLevel }) }
 }
 
 /** Keeps the selection on a team target that was renamed. */
@@ -145,6 +147,7 @@ export function renameTeamTarget(
       : ref
   const objective = rename(settings.objective)
   return {
+    ...settings,
     ...(objective && { objective }),
     constraints: settings.constraints.map(({ target, ...row }) => {
       const renamed = rename(target)

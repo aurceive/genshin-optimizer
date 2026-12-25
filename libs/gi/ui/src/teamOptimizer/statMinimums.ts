@@ -3,6 +3,7 @@ import { reachesMinima } from '@genshin-optimizer/gi/team-solver'
 import type { NumNode } from '@genshin-optimizer/gi/wr'
 import { getTeamDataCalc } from '../hooks/useTeamData'
 import { statFilterToNumNode } from '../util/statFilterToNumNode'
+import { artifactOverride } from './assumedLevel'
 
 type TeamData = NonNullable<ReturnType<typeof getTeamDataCalc>>
 
@@ -25,14 +26,10 @@ export function memberStatMinimums(
 export function reachesStatMinimums(
   database: ArtCharDatabase,
   teamId: string,
-  assignment: Readonly<Record<string, readonly string[]>>
+  assignment: Readonly<Record<string, readonly string[]>>,
+  assumedLevel = 0
 ): boolean {
-  const override = Object.fromEntries(
-    Object.entries(assignment).map(([teamCharId, ids]) => [
-      teamCharId,
-      { art: ids.flatMap((id) => database.arts.get(id) ?? []) },
-    ])
-  )
+  const override = artifactOverride(database, assignment, assumedLevel)
   return Object.keys(assignment).every((teamCharId) => {
     const member = database.teamChars.get(teamCharId)
     const config = member && database.optConfigs.get(member.optConfigId)

@@ -87,10 +87,14 @@
       "emptySlot": "no artifact of some slot passes their filters, so no team can be built.",
       "shared": "Exclusions of any member apply to the whole team (excluded artifacts: {{artifacts}}, excluded owners: {{characters}}).",
       "statMinimums": "Minimum stats: {{count}}",
-      "assumedLevel_one": "{{count}} artifact is below the assumed level. The team search counts it at its current level.",
-      "assumedLevel_other": "{{count}} artifacts are below the assumed level. The team search counts them at their current level.",
       "pool_one": "{{count}} artifact in the search",
       "pool_other": "{{count}} artifacts in the search"
+    },
+    "assumedLevel": {
+      "title": "Assumed artifact level",
+      "tooltip": "The main stat of every artifact counts as at least that of this level; substats do not change. This applies to the whole team instead of the same setting of each character. For artifacts of a low level to be searched, widen the level filters of the members.",
+      "raised": "Raised to Lv. {{level}}: {{artifacts}}",
+      "result": "The main stats of the artifacts count as at least Lv. {{level}}"
     },
     "constraints": {
       "title": "Team minimums",

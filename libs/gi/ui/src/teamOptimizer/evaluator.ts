@@ -11,6 +11,7 @@ import type {
 import { setsAllowed } from '@genshin-optimizer/gi/team-solver'
 import { getTeamDataCalc } from '../hooks/useTeamData'
 import { createTeamArtifactFilters } from './artifactFilters'
+import { artifactOverride } from './assumedLevel'
 import { evaluateTeamExpression } from './expression'
 import { artifactSetRules } from './setRules'
 import { hasStatMinimums, memberStatMinimums } from './statMinimums'
@@ -27,7 +28,8 @@ export function createTeamEvaluator(
   database: ArtCharDatabase,
   teamId: string,
   objective: TeamTargetSpec,
-  constraints: readonly TeamConstraint[]
+  constraints: readonly TeamConstraint[],
+  assumedLevel = 0
 ) {
   const team = database.teams.get(teamId)
   if (team?.loadoutData.length !== 4)
@@ -185,12 +187,7 @@ export function createTeamEvaluator(
     const violations = unchecked ? [] : check(assignment)
     if (violations.length)
       throw new Error(`Invalid assignment: ${violations.join('; ')}`)
-    const override = Object.fromEntries(
-      internalMembers.map(({ teamCharId }) => [
-        teamCharId,
-        { art: assignment[teamCharId].map((id) => database.arts.get(id)!) },
-      ])
-    )
+    const override = artifactOverride(database, assignment, assumedLevel)
     const teamDataByMember = new Map<
       string,
       NonNullable<ReturnType<typeof getTeamDataCalc>>

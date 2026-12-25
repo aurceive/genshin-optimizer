@@ -6,7 +6,8 @@ import { DataManager } from '../DataManager'
 const id = z.string().min(1)
 const targetSchema = z.union([
   z.object({ teamCharId: id, customTarget: id }),
-  z.object({ expression: id }),
+  // an empty expression is 0
+  z.object({ expression: z.string() }),
 ])
 const constraintSchema = z.object({ target: targetSchema, minimum: z.number() })
 const resultSchema = z.object({
@@ -14,6 +15,8 @@ const resultSchema = z.object({
   config: z.object({
     objective: targetSchema,
     constraints: z.array(constraintSchema),
+    /** The least level that the main stats counted as. */
+    assumedLevel: z.number().optional(),
   }),
   status: z.enum(['proven', 'unproven', 'stopped']),
   /** Absent if no team reaches the minima, or none was found yet. */

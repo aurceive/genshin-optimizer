@@ -3,6 +3,7 @@ import { allArtifactSlotKeys } from '@genshin-optimizer/gi/consts'
 import type { ArtCharDatabase } from '@genshin-optimizer/gi/db'
 import type { TeamProblem } from '@genshin-optimizer/gi/team-solver'
 import { optimize, precompute } from '@genshin-optimizer/gi/wr'
+import { evaluateCurrentTeamTarget } from './currentTarget'
 import type { TeamAssignment } from './evaluator'
 import { hostedWorker, teamFixture } from './fixture.test-util'
 import { createTeamProblem, TeamTargetValueError } from './problem'
@@ -94,6 +95,43 @@ it('has the values of the calculator for any artifacts', () => {
     expect(objective / exact.objective).toBeCloseTo(1, 12)
     expect(minimum / exact.constraints[0]).toBeCloseTo(1, 12)
   }
+})
+
+it('raises the main stats of the whole team to the assumed level', () => {
+  const { db, ids, teamId } = teamFixture()
+  const constraint = { teamCharId: ids[1], customTarget: 'dmg' }
+  const create = (assumedLevel?: number) =>
+    createTeamProblem(
+      db,
+      teamId,
+      sum,
+      [{ target: constraint, minimum: 1e9 }],
+      assumedLevel
+    )
+  const leveled = create()
+  const assignment = leveled.evaluator.initial
+  const team = ids.map((id) => assignment[id])
+  const full = leveled.evaluator.evaluate(assignment)
+  for (const id of ids)
+    db.optConfigs.set(db.teamChars.get(id)!.optConfigId, { levelLow: 0 })
+  for (const id of team.flat()) db.arts.set(id, { level: 0 })
+
+  const low = create().evaluator.evaluate(assignment)
+  expect(low.objective).toBeLessThan(full.objective)
+  const { problem, evaluator } = create(20)
+  expect(evaluator.evaluate(assignment)).toEqual(full)
+  const [objective, minimum] = valuesOf(problem, team)
+  expect(objective / full.objective).toBeCloseTo(1, 12)
+  expect(minimum / full.constraints[0]).toBeCloseTo(1, 12)
+  // the same for the builds in use
+  const current = (level?: number) =>
+    evaluateCurrentTeamTarget(db, teamId, sum, undefined, level)
+  expect(current()).toBeCloseTo(low.objective, 6)
+  expect(current(20)).toBeCloseTo(full.objective, 6)
+  // no artifact goes above the most that its rarity allows
+  for (const id of team.flat()) db.arts.set(id, { rarity: 4 })
+  expect(current(20)).toBeCloseTo(current(16), 9)
+  expect(current(12)).toBeLessThan(current(16))
 })
 
 it('takes the rules of the members with set filters', () => {

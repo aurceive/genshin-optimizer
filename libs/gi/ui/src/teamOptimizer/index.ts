@@ -1,4 +1,5 @@
 export { createTeamArtifactFilters } from './artifactFilters'
+export { artifactOverride, currentAssignment } from './assumedLevel'
 export { evaluateCurrentTeamTarget, teamMemberTargets } from './currentTarget'
 export type { TeamAssignment } from './evaluator'
 export { parseTeamExpression } from './expression'

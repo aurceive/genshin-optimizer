@@ -12,12 +12,14 @@ describe('team optimizer results', () => {
       objective: { expression: '[Mitya: DMG]' },
       constraints: [
         { target: { teamCharId: 'a', customTarget: 'ER' }, minimum: 1.8 },
+        { target: { expression: '' }, minimum: 0 },
       ],
+      assumedLevel: 20,
     },
     status: 'stopped',
     best: {
       assignment: { a: ['1', '2', '3', '4', '5'] },
-      value: { objective: 10, constraints: [2] },
+      value: { objective: 10, constraints: [2, 0] },
     },
     limit: 12,
     elapsedMs: 100,
@@ -66,6 +68,7 @@ describe('team optimizer results', () => {
         { target: { character: 'Mitya' as const, target: 'ER' }, minimum: 1 },
         {},
       ],
+      assumedLevel: 16,
     }
     database.teams.set(teamId, { teamTargets, teamOptimize })
     database = new ArtCharDatabase(1, storage)
@@ -78,11 +81,15 @@ describe('team optimizer results', () => {
       teamOptimize: {
         objective: { character: 'Nobody', target: 'ER' },
         constraints: [{ target: {}, minimum: Number.NaN }],
+        assumedLevel: 21,
       },
     } as never)
     expect(database.teams.get(teamId)).toMatchObject({
       teamTargets: [],
       teamOptimize: { constraints: [{}] },
     })
+    expect(database.teams.get(teamId)!.teamOptimize!.assumedLevel).toBe(
+      undefined
+    )
   })
 })

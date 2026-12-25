@@ -19,6 +19,8 @@ export type TeamProblem = {
   members: { teamCharId: string; characterKey: string }[]
   objective: TeamTargetSpec
   constraints: { target: TeamTargetSpec; minimum: number }[]
+  /** The least level that the main stats count as. */
+  assumedLevel?: number
   /** Current builds and their value, or why they are not a valid team. */
   current: {
     assignment: TeamAssignment
@@ -33,7 +35,8 @@ export function exportTeamProblem(
   database: ArtCharDatabase,
   teamId: string,
   objective: TeamTargetSpec,
-  constraints: { target: TeamTargetSpec; minimum: number }[]
+  constraints: { target: TeamTargetSpec; minimum: number }[],
+  assumedLevel?: number
 ): TeamProblem {
   const team = database.teams.get(teamId)
   if (!team) throw new Error('Missing team')
@@ -41,7 +44,8 @@ export function exportTeamProblem(
     database,
     teamId,
     objective,
-    constraints
+    constraints,
+    assumedLevel
   )
   const assignment = evaluator.initial
   const violations = evaluator.check(assignment)
@@ -56,6 +60,7 @@ export function exportTeamProblem(
     members: evaluator.members,
     objective,
     constraints,
+    ...(assumedLevel && { assumedLevel }),
     current: {
       assignment,
       violations,

@@ -76,8 +76,10 @@ it('fills the form from a saved search while its targets exist', () => {
   const settings = {
     objective: { teamTarget: 'sum' },
     constraints: [{ target: odette, minimum: 1 }],
+    assumedLevel: 20,
   }
   const config = searchConfig(database, teamId, settings)!
+  expect(config.assumedLevel).toBe(20)
   expect(settingsFromConfig(database, teamId, config)).toEqual(settings)
   database.teams.set(teamId, {
     teamTargets: [{ name: 'sum', expression: '[Mitya: burst] * 3' }],
@@ -91,6 +93,7 @@ it('follows a renamed team target', () => {
       {
         objective: { teamTarget: 'sum' },
         constraints: [{ target: { teamTarget: 'sum' }, minimum: 1 }, {}],
+        assumedLevel: 20,
       },
       'sum',
       'total'
@@ -98,5 +101,6 @@ it('follows a renamed team target', () => {
   ).toEqual({
     objective: { teamTarget: 'total' },
     constraints: [{ target: { teamTarget: 'total' }, minimum: 1 }, {}],
+    assumedLevel: 20,
   })
 })

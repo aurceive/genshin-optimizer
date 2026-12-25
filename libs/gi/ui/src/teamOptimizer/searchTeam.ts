@@ -26,14 +26,20 @@ export type TeamSearchProgress = {
 export async function* searchTeam(
   database: ArtCharDatabase,
   teamId: string,
-  config: { objective: TeamTargetSpec; constraints: readonly TeamConstraint[] },
+  config: {
+    objective: TeamTargetSpec
+    constraints: readonly TeamConstraint[]
+    /** The least level that the main stats count as. */
+    assumedLevel?: number
+  },
   options: Pick<TeamSearchOptions, 'threads' | 'signal' | 'createWorker'> = {}
 ): AsyncGenerator<TeamSearchProgress, void> {
   const { problem, evaluator, toAssignment, verify } = createTeamProblem(
     copyOf(database),
     teamId,
     config.objective,
-    config.constraints
+    config.constraints,
+    config.assumedLevel
   )
   let result:
     | { team: Team; best: NonNullable<TeamSearchProgress['best']> }

@@ -31,10 +31,7 @@ export type MemberInput = {
   emptySlots: ArtifactSlotKey[]
   /** How many minimum final stats a build must reach. */
   statMinimums: number
-  /**
-   * Artifacts below the assumed main stat level of the character, which the team
-   * search counts at their current level.
-   */
+  /** Artifacts whose main stats count as of the team's assumed level. */
   belowAssumedLevel: number
 }
 
@@ -58,6 +55,8 @@ export function teamInputSummary(database: ArtCharDatabase, teamId: string) {
   const members = searchMembers(database, teamId)
   const filters = createTeamArtifactFilters(members)
   const artifacts = database.arts.values
+  const assumedLevel =
+    database.teams.get(teamId)?.teamOptimize?.assumedLevel ?? 0
   return {
     members: members.map(
       ({ teamCharId, characterKey, config }): MemberInput => {
@@ -74,8 +73,7 @@ export function teamInputSummary(database: ArtCharDatabase, teamId: string) {
             .flat()
             .filter(({ disabled }) => !disabled).length,
           belowAssumedLevel: pool.filter(
-            ({ level, rarity }) =>
-              level < Math.min(config.mainStatAssumptionLevel, rarity * 4)
+            ({ level, rarity }) => level < Math.min(assumedLevel, rarity * 4)
           ).length,
         }
       }
@@ -154,7 +152,8 @@ export function allowedSets(exclusion: ArtSetExclusion, pieces: 2 | 4) {
 export function assignmentAllowed(
   database: ArtCharDatabase,
   teamId: string,
-  assignment: Readonly<Record<string, readonly string[]>>
+  assignment: Readonly<Record<string, readonly string[]>>,
+  assumedLevel = 0
 ) {
   const members = searchMembers(database, teamId)
   const filters = createTeamArtifactFilters(members)
@@ -170,5 +169,7 @@ export function assignmentAllowed(
       )
     )
   })
-  return allowed && reachesStatMinimums(database, teamId, assignment)
+  return (
+    allowed && reachesStatMinimums(database, teamId, assignment, assumedLevel)
+  )
 }
