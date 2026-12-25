@@ -12,17 +12,19 @@ import {
 import AddIcon from '@mui/icons-material/Add'
 import DeleteForeverIcon from '@mui/icons-material/DeleteForever'
 import {
-  Alert,
   Box,
   Button,
   CardContent,
   Chip,
   Divider,
   IconButton,
+  TextField,
   Typography,
 } from '@mui/material'
-import { useMemo } from 'react'
+import { useDeferredValue, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { useTranslation } from 'react-i18next'
+import { insertIntoExpression } from './insertIntoExpression'
 import { renameTeamTarget } from './targets'
 
 const functionSnippets = [
@@ -92,9 +94,8 @@ export default function TeamTargetsCard({
           size="small"
           color="info"
           startIcon={<AddIcon />}
-          disabled={disabled || !members.some((m) => m.targets.length)}
-          onClick={() => {
-            const member = members.find((m) => m.targets.length)!
+          disabled={disabled}
+          onClick={() =>
             save([
               ...targets,
               {
@@ -102,10 +103,10 @@ export default function TeamTargetsCard({
                   t('teamOptimizer.teamTargets.newName'),
                   targets
                 ),
-                expression: `[${member.characterKey}: ${member.targets[0]}]`,
+                expression: '',
               },
             ])
-          }}
+          }
         >
           {t('teamOptimizer.teamTargets.add')}
         </Button>
@@ -157,35 +158,48 @@ function TeamTargetRow({
   const weapons = useDataManagerValues(database.weapons)
   const builds = useDataManagerValues(database.builds)
   const { t } = useTranslation('page_team')
+  // The text is saved when the field is left or a chip is clicked; until then
+  // only its value is shown.
+  const [draft, setDraft] = useState(target.expression)
+  const [saved, setSaved] = useState(target.expression)
+  if (saved !== target.expression) {
+    setSaved(target.expression)
+    setDraft(target.expression)
+  }
+  const field = useRef<HTMLTextAreaElement>(null)
+  /** Whether the field has a cursor; until then chips go to the end. */
+  const hasCursor = useRef(false)
+  const expression = useDeferredValue(draft)
   const status = useMemo(() => {
     try {
-      parseTeamExpression(target.expression)
+      parseTeamExpression(expression)
       return {
-        value: evaluateCurrentTeamTarget(database, teamId, {
-          expression: target.expression,
-        }),
+        value: evaluateCurrentTeamTarget(database, teamId, { expression }),
       }
     } catch (error) {
       return { error: error instanceof Error ? error.message : String(error) }
     }
     // the value depends on the builds, weapons and targets of every member
-  }, [
-    database,
-    target.expression,
-    team,
-    teamChars,
-    arts,
-    weapons,
-    builds,
-    teamId,
-  ])
-  const insert = (text: string) =>
-    onChange({
-      ...target,
-      expression: target.expression.trim()
-        ? `${target.expression.trimEnd()} ${text}`
-        : text,
+  }, [database, expression, team, teamChars, arts, weapons, builds, teamId])
+  const insert = (snippet: string) => {
+    const { selectionStart: start, selectionEnd: end } =
+      hasCursor.current && field.current
+        ? field.current
+        : { selectionStart: draft.length, selectionEnd: draft.length }
+    const next = insertIntoExpression(draft, start, end, snippet)
+    flushSync(() => {
+      setDraft(next.text)
+      onChange({ ...target, expression: next.text })
     })
+    hasCursor.current = true
+    field.current?.setSelectionRange(next.caret, next.caret)
+  }
+  const chipProps = {
+    size: 'small',
+    disabled,
+    // the field keeps its focus and cursor
+    onMouseDown: (e: React.MouseEvent) => e.preventDefault(),
+  } as const
   return (
     <CardThemed sx={{ p: 1, display: 'flex', flexDirection: 'column', gap: 1 }}>
       <Box display="flex" gap={1} alignItems="center">
@@ -206,18 +220,29 @@ function TeamTargetRow({
           <DeleteForeverIcon />
         </IconButton>
       </Box>
-      <TextFieldLazy
+      <TextField
         size="small"
         multiline
         label={t('teamOptimizer.teamTargets.expression')}
-        value={target.expression}
+        value={draft}
         disabled={disabled}
-        onChange={(expression) => onChange({ ...target, expression })}
+        inputRef={field}
+        onChange={(e) => setDraft(e.target.value)}
+        onFocus={() => {
+          hasCursor.current = true
+        }}
+        onBlur={() =>
+          draft !== target.expression &&
+          onChange({ ...target, expression: draft })
+        }
         error={'error' in status}
         InputProps={{ sx: { fontFamily: 'monospace' } }}
       />
       {'error' in status ? (
-        <Alert severity="error">{status.error}</Alert>
+        // as high as the value: the chips must not move while one is typing
+        <Typography variant="body2" color="error">
+          {status.error}
+        </Typography>
       ) : (
         <Typography variant="body2">
           {t('teamOptimizer.teamTargets.value')}:{' '}
@@ -232,7 +257,7 @@ function TeamTargetRow({
           targets.map((name) => (
             <Chip
               key={`${characterKey}:${name}`}
-              size="small"
+              {...chipProps}
               label={
                 <>
                   <CharacterName
@@ -242,7 +267,6 @@ function TeamTargetRow({
                   : {name}
                 </>
               }
-              disabled={disabled}
               onClick={() => insert(`[${characterKey}: ${name}]`)}
             />
           ))
@@ -250,11 +274,10 @@ function TeamTargetRow({
         {functionSnippets.map((snippet) => (
           <Chip
             key={snippet}
-            size="small"
+            {...chipProps}
             variant="outlined"
             label={snippet}
-            disabled={disabled}
-            onClick={() => insert(snippet)}
+            onClick={() => insert(`${snippet.split('(')[0]}()`)}
           />
         ))}
       </Box>

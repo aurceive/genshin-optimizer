@@ -155,7 +155,7 @@
       "expression": "Expression",
       "value": "With current builds",
       "empty": "Optional: combine the targets of several members, for example to maximize their sum.",
-      "help": "Combine member targets: [Character: target], numbers, + - * /, min, max, avg, clamp(lo, hi, x), sum_fraction(a, b) = a / (a + b), threshold(x, t, pass, fail) = x >= t ? pass : fail. Click a chip to append it."
+      "help": "Combine member targets: [Character: target], numbers, + - * /, min, max, avg, clamp(lo, hi, x), sum_fraction(a, b) = a / (a + b), threshold(x, t, pass, fail) = x >= t ? pass : fail. An empty expression is 0. A chip goes where the cursor is."
     },
     "member": {
       "configure": "Configure",

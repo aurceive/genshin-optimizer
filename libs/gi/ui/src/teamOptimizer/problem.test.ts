@@ -188,5 +188,33 @@ it('searches the team as it was at the start', async () => {
   const again = await search(() => {
     for (const id of used) db.arts.remove(id)
   })
-  expect(again.at(-1)).toEqual(events.at(-1))
+  // which of several equal teams is found depends on the timing of the threads
+  expect(again.at(-1)).toMatchObject({ status, best: { value: best!.value } })
+})
+
+it('finds a team for an empty target, which is always 0', async () => {
+  const { db, teamId, target } = teamFixture()
+  addArtifacts(db, 6)
+  const search = async (minimum: number) => {
+    let last: TeamSearchProgress | undefined
+    for await (const event of searchTeam(
+      db,
+      teamId,
+      {
+        objective: { expression: '' },
+        constraints: [
+          { target, minimum: 1 },
+          { target: { expression: ' ' }, minimum },
+        ],
+      },
+      { createWorker: hostedWorker }
+    ))
+      last = event
+    return last!
+  }
+  const { status, best } = await search(0)
+  expect(status).toBe('proven')
+  expect(best!.value.objective).toBe(0)
+  // no team reaches a minimum above it
+  expect((await search(1)).best).toBeUndefined()
 })

@@ -65,9 +65,7 @@ export function targetSpec(
     const target = database.teams
       .get(teamId)
       ?.teamTargets?.find(({ name }) => name === ref.teamTarget)
-    return target?.expression.trim()
-      ? { expression: target.expression }
-      : undefined
+    return target && { expression: target.expression }
   }
   const member = members(database, teamId).find(
     ({ teamChar }) =>

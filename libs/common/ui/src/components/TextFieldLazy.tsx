@@ -1,7 +1,6 @@
 import type { TextFieldProps } from '@mui/material'
 import { TextField } from '@mui/material'
 import { useState } from 'react'
-import { usePrev } from '../hooks'
 
 /**
  * A textfield that only triggers `onChange` when it is blurred (unfocused) or if not multi-line, the enter key.
@@ -16,7 +15,13 @@ export function TextFieldLazy<T extends string | undefined | null>({
 } & Omit<TextFieldProps, 'value' | 'onChange' | 'onBlur' | 'onKeyDown'>) {
   const [value, setValue] = useState(valueProp)
 
-  if (usePrev(valueProp) !== valueProp) setValue(valueProp)
+  // The previous prop is a state, not a ref (`usePrev`): React may throw a render
+  // away, as strict mode does with every one, and a ref would keep its change.
+  const [prevProp, setPrevProp] = useState(valueProp)
+  if (prevProp !== valueProp) {
+    setPrevProp(valueProp)
+    setValue(valueProp)
+  }
 
   const saveValue = () => onChange(value)
 

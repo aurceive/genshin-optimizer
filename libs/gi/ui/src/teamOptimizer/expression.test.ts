@@ -45,9 +45,13 @@ describe('team expressions', () => {
     ).toBe(1 + 3 + 0.25)
   })
 
+  it('takes an empty expression for 0', () => {
+    for (const text of ['', ' \n'])
+      expect(parseTeamExpression(text)).toEqual({ type: 'const', value: 0 })
+  })
+
   it('reports syntax errors with positions', () => {
     for (const [text, message] of [
-      ['', 'Unexpected end'],
       ['1 +', 'Unexpected end'],
       ['[Mitya DMG]', 'Expected [Character: target name]'],
       ['[Mitya: DMG', 'Unclosed'],

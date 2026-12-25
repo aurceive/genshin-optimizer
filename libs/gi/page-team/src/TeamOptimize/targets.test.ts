@@ -65,6 +65,10 @@ it('gives the search its inputs only when the settings are complete', () => {
     constraints: [{ target: { expression: '[Mitya: burst] * 2' }, minimum: 5 }],
   })
   expect(targetSpec(database, teamId, { teamTarget: 'gone' })).toBeUndefined()
+  database.teams.set(teamId, { teamTargets: [{ name: 'new', expression: '' }] })
+  expect(targetSpec(database, teamId, { teamTarget: 'new' })).toEqual({
+    expression: '',
+  })
 })
 
 it('fills the form from a saved search while its targets exist', () => {

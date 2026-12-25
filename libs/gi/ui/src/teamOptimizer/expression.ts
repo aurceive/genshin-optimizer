@@ -18,7 +18,8 @@ import {
  * - numbers, `+ - * /`, unary `-`, parentheses;
  * - functions `min(...)`, `max(...)`, `avg(...)`, `clamp(lo, hi, x)`,
  *   `sum_fraction(a, b)` = a / (a + b), and
- *   `threshold(x, t, pass, fail)` = x >= t ? pass : fail.
+ *   `threshold(x, t, pass, fail)` = x >= t ? pass : fail;
+ * - an empty expression is 0.
  *
  * Example: `([Mitya: DMG*ERM] + [Odette: DMG]) * threshold([Valeriy: Fav prob], 0.9397, 1, 0)`.
  */
@@ -146,6 +147,7 @@ export function parseTeamExpression(text: string): TeamExpression {
     }
     return fail(`Unexpected "${next}"`)
   }
+  if (peek() === undefined) return { type: 'const', value: 0 }
   const result = expression()
   if (peek() !== undefined) fail(`Unexpected "${peek()}"`)
   return result
