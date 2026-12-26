@@ -256,3 +256,40 @@ it('finds a team for an empty target, which is always 0', async () => {
   // no team reaches a minimum above it
   expect((await search(1)).best).toBeUndefined()
 })
+
+it('plots the objective against another target', async () => {
+  const { db, ids, teamId } = teamFixture()
+  addArtifacts(db, 6)
+  const objective = { teamCharId: ids[0], customTarget: 'dmg' }
+  // the artifacts that Mitya wants are worth something to Odette as well
+  const plot = { teamCharId: ids[1], customTarget: 'dmg' }
+  const constraints = [{ target: objective, minimum: 1 }]
+  const events: TeamSearchProgress[] = []
+  for await (const event of searchTeam(
+    db,
+    teamId,
+    { objective, constraints, plot },
+    { createWorker: hostedWorker }
+  ))
+    events.push(event)
+  const { status, best, curve } = events.at(-1)!
+  expect(status).toBe('proven')
+  expect(curve).toMatchObject({ done: 16, total: 16, maximumProven: true })
+  const { points } = curve!
+  expect(points.length).toBeGreaterThan(2)
+  expect(points[0].value.objective).toBeCloseTo(best!.value.objective, 6)
+  const { evaluator } = createTeamProblem(db, teamId, objective, [
+    ...constraints,
+    { target: plot, minimum: 0 },
+  ])
+  for (const { assignment, value, stat, proven } of points) {
+    expect(proven).toBe(true)
+    expect(evaluator.check(assignment)).toEqual([])
+    const exact = evaluator.evaluate(assignment)
+    expect(value).toEqual({
+      objective: exact.objective,
+      constraints: [exact.constraints[0]],
+    })
+    expect(stat).toBe(exact.constraints[1])
+  }
+}, 60_000)

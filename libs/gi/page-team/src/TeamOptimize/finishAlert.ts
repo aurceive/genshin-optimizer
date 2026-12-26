@@ -10,12 +10,16 @@ export function createFinishAlert(
 ) {
   let message: string | undefined
   let searching = false
+  // the best team keeps its status when only the chart is stopped
+  let stopping = false
   const listeners = new Set<() => void>()
   store.subscribe(() => {
     const run = store.get()
     if (searching && run && !run.running && message !== undefined)
-      if (run.error || run.progress?.status !== 'stopped') alert(message)
+      if (run.error || (!stopping && run.progress?.status !== 'stopped'))
+        alert(message)
     searching = !!run?.running
+    stopping = !!run?.stopping
   })
   return {
     subscribe(listener: () => void) {

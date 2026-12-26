@@ -61,6 +61,8 @@ type ResultProps = {
   best: NonNullable<TeamOptResult['best']>
   config: TeamSearchConfig
   proven: boolean
+  /** The team is a point of the chart instead of the best one. */
+  fromCurve?: { onClose: () => void }
 }
 
 /** Every progress event is a new object, so compare the contents. */
@@ -69,7 +71,7 @@ export default memo(
   (before, after) => JSON.stringify(before) === JSON.stringify(after)
 )
 
-function ResultCard({ teamId, best, config, proven }: ResultProps) {
+function ResultCard({ teamId, best, config, proven, fromCurve }: ResultProps) {
   const { t } = useTranslation('page_team')
   const database = useDatabase()
   const team = useTeam(teamId)!
@@ -99,8 +101,12 @@ function ResultCard({ teamId, best, config, proven }: ResultProps) {
   )
   const optConfigs = useDataManagerEntries(database.optConfigs)
   // the found builds with the members' data as it is now
-  const { found, outdated } = useMemo(() => {
-    const asSearched = { found: best.value, outdated: false }
+  const { found, plotted, outdated } = useMemo(() => {
+    const asSearched = {
+      found: best.value,
+      plotted: undefined,
+      outdated: false,
+    }
     if (!complete) return asSearched
     try {
       const value = (spec: TeamTargetSpec) =>
@@ -119,6 +125,7 @@ function ResultCard({ teamId, best, config, proven }: ResultProps) {
         Math.abs(now - then) > Math.abs(then) * 1e-6 + 1e-9
       return {
         found,
+        plotted: config.plot && value(config.plot),
         outdated:
           !assignmentAllowed(
             database,
@@ -171,9 +178,11 @@ function ResultCard({ teamId, best, config, proven }: ResultProps) {
       <CardContent sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
         <Box display="flex" gap={1} alignItems="center" flexWrap="wrap">
           <Typography variant="h6">
-            {proven && !outdated
-              ? t('teamOptimizer.result.best')
-              : t('teamOptimizer.result.bestFound')}
+            {fromCurve
+              ? t('teamOptimizer.curve.team')
+              : proven && !outdated
+                ? t('teamOptimizer.result.best')
+                : t('teamOptimizer.result.bestFound')}
           </Typography>
           <SqBadge color={proven && !outdated ? 'success' : 'warning'}>
             {outdated
@@ -183,6 +192,11 @@ function ResultCard({ teamId, best, config, proven }: ResultProps) {
                 : t('teamOptimizer.result.notProven')}
           </SqBadge>
           <Box flexGrow={1} />
+          {fromCurve && (
+            <Button color="secondary" onClick={fromCurve.onClose}>
+              {t('teamOptimizer.curve.back')}
+            </Button>
+          )}
           <Button
             color="info"
             startIcon={<SaveIcon />}
@@ -227,6 +241,11 @@ function ResultCard({ teamId, best, config, proven }: ResultProps) {
             {formatValue(minimum)})
           </Typography>
         ))}
+        {config.plot && plotted !== undefined && (
+          <Typography variant="body2">
+            {label(config.plot)}: <strong>{formatValue(plotted)}</strong>
+          </Typography>
+        )}
         {!!config.assumedLevel && (
           <Typography variant="body2" color="warning.main">
             {t('teamOptimizer.assumedLevel.result', {
