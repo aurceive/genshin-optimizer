@@ -3,7 +3,7 @@ import { evaluateCurrentTeamTarget } from './currentTarget'
 import { createTeamEvaluator } from './evaluator'
 import { hostedWorker, teamFixture } from './fixture.test-util'
 import { createTeamProblem } from './problem'
-import { searchTeam } from './searchTeam'
+import { exportSearchDatabase, searchTeam } from './searchTeam'
 import { importStellarRotation } from './stellarRotation'
 
 const attack = (path: string[], hits: number, more: object = {}) => ({
@@ -173,7 +173,7 @@ describe('a rotation', () => {
     // the formula and the calculator are compared for every team that is shown
     let last: { status: string; objective?: number } | undefined
     for await (const { status, best } of searchTeam(
-      db,
+      exportSearchDatabase(db),
       teamId,
       { objective, constraints: [] },
       { threads: 1, createWorker: hostedWorker }

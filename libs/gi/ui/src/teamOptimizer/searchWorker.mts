@@ -2,7 +2,7 @@ import {
   createSearchHost,
   type SearchCommand,
   type SearchReply,
-} from './searchHost.js'
+} from '@genshin-optimizer/gi/team-solver'
 
 declare function postMessage(reply: SearchReply): void
 

@@ -10,7 +10,7 @@ export type {
   TeamSearchCurvePoint,
   TeamSearchProgress,
 } from './searchTeam'
-export { searchTeam } from './searchTeam'
+export { searchTeamOffThread } from './searchTeamOffThread'
 export { artifactSetRules } from './setRules'
 export { reachesStatMinimums } from './statMinimums'
 export type { RotationImportReport } from './stellarRotation'

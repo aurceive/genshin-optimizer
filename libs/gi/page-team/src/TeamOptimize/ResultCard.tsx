@@ -7,11 +7,7 @@ import {
   allArtifactSlotKeys,
   charKeyToLocCharKey,
 } from '@genshin-optimizer/gi/consts'
-import type {
-  LoadoutDatum,
-  TeamOptResult,
-  TeamTargetSpec,
-} from '@genshin-optimizer/gi/db'
+import type { LoadoutDatum, TeamTargetSpec } from '@genshin-optimizer/gi/db'
 import { useDatabase, useDBMeta, useTeam } from '@genshin-optimizer/gi/db-ui'
 import {
   ArtifactCardTile,
@@ -27,6 +23,7 @@ import {
   LocationName,
   NodeFieldDisplay,
   type TeamAssignment,
+  type TeamSearchProgress,
   WeaponCardTile,
 } from '@genshin-optimizer/gi/ui'
 import CheckroomIcon from '@mui/icons-material/Checkroom'
@@ -43,7 +40,7 @@ import {
   TextField,
   Typography,
 } from '@mui/material'
-import { memo, type ReactNode, useMemo, useState } from 'react'
+import { memo, type ReactNode, useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   equipChanges,
@@ -58,9 +55,14 @@ import { type TeamSearchConfig, targetRef } from './targets'
 
 type ResultProps = {
   teamId: string
-  best: NonNullable<TeamOptResult['best']>
+  best: NonNullable<TeamSearchProgress['best']>
   config: TeamSearchConfig
   proven: boolean
+  /**
+   * The values that the search has for the team as it is now. With them those of
+   * `best` hold as well; without, all are computed here, which takes long.
+   */
+  current?: TeamSearchProgress['current']
   /** The team is a point of the chart instead of the best one. */
   fromCurve?: { onClose: () => void }
 }
@@ -71,7 +73,14 @@ export default memo(
   (before, after) => JSON.stringify(before) === JSON.stringify(after)
 )
 
-function ResultCard({ teamId, best, config, proven, fromCurve }: ResultProps) {
+function ResultCard({
+  teamId,
+  best,
+  config,
+  proven,
+  current: known,
+  fromCurve,
+}: ResultProps) {
   const { t } = useTranslation('page_team')
   const database = useDatabase()
   const team = useTeam(teamId)!
@@ -82,6 +91,7 @@ function ResultCard({ teamId, best, config, proven, fromCurve }: ResultProps) {
   const [dialog, setDialog] = useState<'save' | 'equip'>()
   const [done, setDone] = useState('')
   const current = useMemo(() => {
+    if (known !== undefined) return known?.objective
     try {
       // like for like: the found builds count at the assumed level as well
       return evaluateCurrentTeamTarget(
@@ -94,7 +104,7 @@ function ResultCard({ teamId, best, config, proven, fromCurve }: ResultProps) {
     } catch {
       return undefined
     }
-  }, [database, config, team, teamChars, arts, weapons, builds, teamId])
+  }, [database, config, known, team, teamChars, arts, weapons, builds, teamId])
   const complete = useMemo(
     () => hasAllArtifacts(database, best.assignment),
     [database, best, arts]
@@ -104,10 +114,10 @@ function ResultCard({ teamId, best, config, proven, fromCurve }: ResultProps) {
   const { found, plotted, outdated } = useMemo(() => {
     const asSearched = {
       found: best.value,
-      plotted: undefined,
+      plotted: config.plot && best.stat,
       outdated: false,
     }
-    if (!complete) return asSearched
+    if (!complete || known !== undefined) return asSearched
     try {
       const value = (spec: TeamTargetSpec) =>
         evaluateCurrentTeamTarget(
@@ -147,6 +157,7 @@ function ResultCard({ teamId, best, config, proven, fromCurve }: ResultProps) {
     best,
     config,
     complete,
+    known,
     team,
     teamChars,
     optConfigs,
@@ -464,11 +475,10 @@ function useMemberData(
   const arts = useDataManagerValues(database.arts)
   const weapons = useDataManagerValues(database.weapons)
   const builds = useDataManagerValues(database.builds)
-  return useMemo(() => {
-    const characterKey = database.teamChars.get(teamCharId)?.key
-    if (!characterKey) return undefined
-    // every member changes: team buffs depend on the others' builds
-    const calculate = (assignment: TeamAssignment) =>
+  const characterKey = database.teamChars.get(teamCharId)?.key
+  // every member changes: team buffs depend on the others' builds
+  const calculate = useCallback(
+    (assignment: TeamAssignment) =>
       getTeamDataCalc(
         database,
         teamId,
@@ -476,26 +486,34 @@ function useMemberData(
         teamCharId,
         0,
         artifactOverride(database, assignment, assumedLevel)
-      )
-    const next = calculate(assignment)
-    const current = calculate(currentAssignment(database, teamId))
-    const data = next?.[characterKey]?.target
-    return next && data
-      ? { data, teamData: next, compareData: current?.[characterKey]?.target }
+      ),
+    [
+      database,
+      gender,
+      teamId,
+      teamCharId,
+      assumedLevel,
+      team,
+      teamChars,
+      arts,
+      weapons,
+      builds,
+    ]
+  )
+  // stays while a search finds one team after another
+  const compareData = useMemo(
+    () =>
+      characterKey &&
+      calculate(currentAssignment(database, teamId))?.[characterKey]?.target,
+    [calculate, characterKey, database, teamId]
+  )
+  return useMemo(() => {
+    const teamData = calculate(assignment)
+    const data = characterKey && teamData?.[characterKey]?.target
+    return teamData && data
+      ? { data, teamData, compareData: compareData || undefined }
       : undefined
-  }, [
-    database,
-    gender,
-    teamId,
-    teamCharId,
-    assignment,
-    assumedLevel,
-    team,
-    teamChars,
-    arts,
-    weapons,
-    builds,
-  ])
+  }, [calculate, characterKey, assignment, compareData])
 }
 
 function MemberStats({

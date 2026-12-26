@@ -34,7 +34,7 @@ import {
   TextField,
   Typography,
 } from '@mui/material'
-import { useEffect, useState } from 'react'
+import { useDeferredValue, useEffect, useMemo, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import CurveCard, { type TeamCurvePoint } from './CurveCard'
 import { formatValue } from './format'
@@ -81,13 +81,13 @@ export default function SearchSection({
   const saved = useDataManagerEntries(database.teamOptResults)
     .filter(([, result]) => result.teamId === teamId)
     .sort(([, a], [, b]) => b.timestamp - a.timestamp)
-  const [savedId, result] =
+  const [savedId, savedResult] =
     saved.find(([id]) => id === selectedId) ?? saved[0] ?? []
 
   // A run that has not reported anything yet leaves the saved result in place.
   const live = run && (run.running || run.progress) ? run : undefined
-  const progress = live ? live.progress : result
-  const config = live ? live.config : result?.config
+  const progress = live ? live.progress : savedResult
+  const config = live ? live.config : savedResult?.config
   const curve = progress?.curve
   // the point may belong to another search
   const point =
@@ -97,6 +97,19 @@ export default function SearchSection({
         stat === chosen.stat &&
         JSON.stringify(assignment) === JSON.stringify(chosen.assignment)
     )
+
+  // Drawing a team takes long, so it must not hold up the rest of the page.
+  const best: TeamSearchProgress['best'] = point ?? progress?.best
+  const proven = point ? point.proven : progress?.status === 'proven'
+  // the search has computed the values, and they still hold
+  const current = live && !live.changed ? live.progress?.current : undefined
+  const fromPoint = !!point
+  const result = useDeferredValue(
+    useMemo(
+      () => best && config && { best, config, proven, current, fromPoint },
+      [best, config, proven, current, fromPoint]
+    )
+  )
 
   function start() {
     const config = searchConfig(database, teamId, settings)
@@ -285,28 +298,24 @@ export default function SearchSection({
         disabled={running}
         curve={curve}
         config={config}
+        current={current}
         selected={point?.stat}
         onSelect={setChosen}
       />
-      {point && config ? (
+      {result && (
         <ResultCard
-          key={point.stat}
+          key={result.fromPoint ? result.best.stat : undefined}
           teamId={teamId}
-          best={point}
-          config={config}
-          proven={point.proven}
-          fromCurve={{ onClose: () => setChosen(undefined) }}
+          best={result.best}
+          config={result.config}
+          proven={result.proven}
+          current={result.current}
+          fromCurve={
+            result.fromPoint
+              ? { onClose: () => setChosen(undefined) }
+              : undefined
+          }
         />
-      ) : (
-        progress?.best &&
-        config && (
-          <ResultCard
-            teamId={teamId}
-            best={progress.best}
-            config={config}
-            proven={progress.status === 'proven'}
-          />
-        )
       )}
     </>
   )

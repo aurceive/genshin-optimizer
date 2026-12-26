@@ -6,7 +6,10 @@ import type {
   TeamTargetSpec,
 } from '@genshin-optimizer/gi/db'
 import { useDatabase, useTeam } from '@genshin-optimizer/gi/db-ui'
-import { evaluateCurrentTeamTarget } from '@genshin-optimizer/gi/ui'
+import {
+  evaluateCurrentTeamTarget,
+  type TeamSearchProgress,
+} from '@genshin-optimizer/gi/ui'
 import ReplayIcon from '@mui/icons-material/Replay'
 import TableRowsIcon from '@mui/icons-material/TableRows'
 import {
@@ -51,6 +54,7 @@ export default function CurveCard({
   disabled,
   curve,
   config,
+  current,
   selected,
   onSelect,
 }: {
@@ -60,6 +64,8 @@ export default function CurveCard({
   disabled: boolean
   curve: TeamCurve | undefined
   config: TeamSearchConfig | undefined
+  /** The values of the team as it is now, if the search has them. */
+  current: TeamSearchProgress['current']
   /** The stat of the point whose team is shown below. */
   selected: number | undefined
   onSelect: (point: TeamCurvePoint) => void
@@ -127,6 +133,7 @@ export default function CurveCard({
               objective={config.objective}
               plot={config.plot}
               assumedLevel={config.assumedLevel}
+              known={current}
               selected={selected}
               onSelect={onSelect}
             />
@@ -216,16 +223,20 @@ function CurveChartBase({
   objective,
   plot,
   assumedLevel,
+  known,
   selected,
   onSelect,
-}: PlotProps & { assumedLevel: number | undefined }) {
+}: PlotProps & {
+  assumedLevel: number | undefined
+  known: TeamSearchProgress['current']
+}) {
   const { t } = useTranslation('page_team')
   const { palette } = useTheme()
   const names = {
     x: <SearchTargetLabel teamId={teamId} target={plot} />,
     y: <SearchTargetLabel teamId={teamId} target={objective} />,
   }
-  const current = useCurrentTeam(teamId, objective, plot, assumedLevel)
+  const current = useCurrentTeam(teamId, objective, plot, assumedLevel, known)
   const text = palette.text.primary
   const data = curve.points.map(
     (point): Datum => ({ x: point.stat, y: point.value.objective, point })
@@ -401,7 +412,8 @@ function useCurrentTeam(
   teamId: string,
   objective: TeamTargetSpec,
   plot: TeamTargetSpec,
-  assumedLevel: number | undefined
+  assumedLevel: number | undefined,
+  known: TeamSearchProgress['current']
 ): Datum | undefined {
   const database = useDatabase()
   const team = useTeam(teamId)
@@ -410,6 +422,8 @@ function useCurrentTeam(
   const weapons = useDataManagerValues(database.weapons)
   const builds = useDataManagerValues(database.builds)
   return useMemo(() => {
+    if (known === null) return undefined
+    if (known?.stat !== undefined) return { x: known.stat, y: known.objective }
     const value = (spec: TeamTargetSpec) =>
       evaluateCurrentTeamTarget(database, teamId, spec, undefined, assumedLevel)
     try {
@@ -425,6 +439,7 @@ function useCurrentTeam(
     objective,
     plot,
     assumedLevel,
+    known,
     team,
     teamChars,
     arts,

@@ -4,7 +4,11 @@ import type { TeamConstraint, TeamTargetSpec } from '@genshin-optimizer/gi/db'
 import { ArtCharDatabase } from '@genshin-optimizer/gi/db'
 import { hostedWorker } from './fixture.test-util'
 import { loadTeamProblem } from './problemExport'
-import { searchTeam, type TeamSearchProgress } from './searchTeam'
+import {
+  exportSearchDatabase,
+  searchTeam,
+  type TeamSearchProgress,
+} from './searchTeam'
 
 /** Searches in this thread, for `ms` at most. */
 async function search(
@@ -16,7 +20,7 @@ async function search(
 ) {
   let last: TeamSearchProgress | undefined
   for await (const event of searchTeam(
-    database,
+    exportSearchDatabase(database),
     teamId,
     { objective, constraints },
     {

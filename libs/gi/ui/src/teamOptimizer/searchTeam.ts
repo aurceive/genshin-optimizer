@@ -9,12 +9,19 @@ import type {
   TeamValue,
 } from '@genshin-optimizer/gi/team-solver'
 import { solveTeam, solveTeamCurve } from '@genshin-optimizer/gi/team-solver'
+import { evaluateCurrentTeamTarget } from './currentTarget'
 import type { TeamAssignment } from './evaluator'
 import { createTeamProblem } from './problem'
 
 export type TeamSearchProgress = {
   status: TeamSearchStatus
-  best?: { assignment: TeamAssignment; value: TeamValue }
+  /** `stat`: the value of the plotted target. */
+  best?: { assignment: TeamAssignment; value: TeamValue; stat?: number }
+  /**
+   * The objective and the plotted target with the builds that the team uses
+   * now; null if they have no value. Comes with some event early on and stays.
+   */
+  current?: { objective: number; stat?: number } | null
   /** No team exceeds this value of the objective. */
   limit?: number
   /** The objective against the plotted target, once there is a best team. */
@@ -33,27 +40,35 @@ export type TeamSearchCurvePoint = {
   proven: boolean
 }
 
+export type TeamSearchSpec = {
+  objective: TeamTargetSpec
+  constraints: readonly TeamConstraint[]
+  /** The least level that the main stats count as. */
+  assumedLevel?: number
+  plot?: TeamTargetSpec
+}
+
+/** A database without its saved searches, which another thread can be sent. */
+export type TeamSearchDatabase = {
+  index: ArtCharDatabase['dbIndex']
+  good: ReturnType<ArtCharDatabase['exportGOOD']>
+}
+
 /**
  * Searches for the builds of a team with the highest objective that reach every
  * minimum, until they are proven to be the best or the search is stopped. The
- * search keeps to the database as it is now, whatever changes meanwhile. With
- * `plot`, it goes on after the best team with the best ones for more and more of
+ * search keeps to the database as it was exported. With `plot`, it goes on after the best team with the best ones for more and more of
  * that target; `status` and `best` stay as they are then.
  */
 export async function* searchTeam(
-  database: ArtCharDatabase,
+  database: TeamSearchDatabase,
   teamId: string,
-  config: {
-    objective: TeamTargetSpec
-    constraints: readonly TeamConstraint[]
-    /** The least level that the main stats count as. */
-    assumedLevel?: number
-    plot?: TeamTargetSpec
-  },
-  options: Pick<TeamSearchOptions, 'threads' | 'signal' | 'createWorker'> = {}
+  config: TeamSearchSpec,
+  options: Pick<TeamSearchOptions, 'threads' | 'signal' | 'createWorker'>
 ): AsyncGenerator<TeamSearchProgress, void> {
+  const copy = databaseOf(database)
   const { problem, evaluator, toAssignment, verify, curve } = createTeamProblem(
-    copyOf(database),
+    copy,
     teamId,
     config.objective,
     config.constraints,
@@ -64,12 +79,20 @@ export async function* searchTeam(
     | { team: Team; best: NonNullable<TeamSearchProgress['best']> }
     | undefined
   let last: TeamSearchProgress | undefined
+  let current: TeamSearchProgress['current']
   for await (const { best, ...event } of solveTeam(problem, {
     ...options,
     verify,
   })) {
-    last = { ...event, ...(best && { best: resultOf(best.team) }) }
+    last = {
+      ...event,
+      ...(best && { best: resultOf(best.team) }),
+      ...(current !== undefined && { current }),
+    }
     yield last
+    // after the first event, when the threads have something to do
+    if (current === undefined && event.status === 'running')
+      current = valueOfCurrent()
   }
   if (!curve || !result || !last || last.status === 'stopped') return
   const points = new Map<Team, Omit<TeamSearchCurvePoint, 'proven'>>()
@@ -102,10 +125,30 @@ export async function* searchTeam(
   /** The same object as long as the team is the same. */
   function resultOf(team: Team) {
     if (result?.team !== team) {
-      const { assignment, value } = evaluated(team)
-      result = { team, best: { assignment, value } }
+      const { assignment, value, plotted } = evaluated(team)
+      const stat = config.plot && { stat: plotted }
+      result = { team, best: { assignment, value, ...stat } }
     }
     return result.best
+  }
+  function valueOfCurrent() {
+    const value = (target: TeamTargetSpec) =>
+      evaluateCurrentTeamTarget(
+        copy,
+        teamId,
+        target,
+        undefined,
+        config.assumedLevel
+      )
+    try {
+      return {
+        objective: value(config.objective),
+        ...(config.plot && { stat: value(config.plot) }),
+      }
+    } catch {
+      // a member has no complete build
+      return null
+    }
   }
   function evaluated(team: Team) {
     const assignment = toAssignment(team)
@@ -120,10 +163,16 @@ export async function* searchTeam(
   }
 }
 
-function copyOf(database: ArtCharDatabase): ArtCharDatabase {
+export function exportSearchDatabase(
+  database: ArtCharDatabase
+): TeamSearchDatabase {
   const good = database.exportGOOD()
   delete good['teamOptResults']
-  const copy = new ArtCharDatabase(database.dbIndex, new SandboxStorage({}))
+  return { index: database.dbIndex, good }
+}
+
+function databaseOf({ index, good }: TeamSearchDatabase): ArtCharDatabase {
+  const copy = new ArtCharDatabase(index, new SandboxStorage({}))
   const { characters, weapons, artifacts } = copy.importGOOD(
     good,
     false,

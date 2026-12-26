@@ -156,3 +156,23 @@ it('saves the chart as it grows, and is silent when it is stopped', async () => 
   await finished(store)
   expect(alert).not.toHaveBeenCalled()
 })
+
+it('knows when the database is no longer the one that is searched', async () => {
+  const { database, teamId, store, request } = setup(endless)
+  store.start(request)
+  await vi.waitFor(() => expect(store.get()!.progress).toBe(progress))
+  // saving anything touches the meta data
+  database.dbMeta.set({ name: 'x' })
+  expect(store.get()!.changed).toBe(false)
+  database.teams.set(teamId, { name: 'another' })
+  expect(store.get()!.changed).toBe(true)
+  store.stop()
+  await finished(store)
+  store.start(request)
+  expect(store.get()!.changed).toBe(false)
+  store.stop()
+  await finished(store)
+  // a finished search is still shown
+  database.teams.set(teamId, { name: 'a third' })
+  expect(store.get()!.changed).toBe(true)
+})
