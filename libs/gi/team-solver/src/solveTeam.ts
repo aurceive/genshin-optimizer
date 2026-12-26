@@ -38,6 +38,8 @@ export type TeamSearchOptions = {
    * worth; undefined for one that is not allowed. Throws where it has none.
    */
   verify: (team: Team) => TeamValue | undefined
+  /** An allowed team that reaches the minima; the search starts from it. */
+  known?: Team
   threads?: number
   signal?: AbortSignal
   createWorker?: () => SearchPort
@@ -237,6 +239,15 @@ export async function* solveTeam(
       ...(best && { best }),
       ...(status !== 'proven' && Number.isFinite(top) && { limit: top }),
     }
+  }
+
+  if (options.known) {
+    const { known: team } = options
+    const value = verify(team)
+    if (!value || !reaches(value))
+      throw new Error('The known team is not allowed')
+    best = { team, value }
+    starts.record({ deficit: 0, objective: value.objective })
   }
 
   let quiet = false

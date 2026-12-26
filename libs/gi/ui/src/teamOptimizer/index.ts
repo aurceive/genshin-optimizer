@@ -5,7 +5,11 @@ export type { TeamAssignment } from './evaluator'
 export { parseTeamExpression } from './expression'
 export { TeamTargetValueError } from './problem'
 export { exportTeamProblem, teamProblemFileName } from './problemExport'
-export type { TeamSearchProgress } from './searchTeam'
+export type {
+  TeamSearchCurve,
+  TeamSearchCurvePoint,
+  TeamSearchProgress,
+} from './searchTeam'
 export { searchTeam } from './searchTeam'
 export { artifactSetRules } from './setRules'
 export { reachesStatMinimums } from './statMinimums'

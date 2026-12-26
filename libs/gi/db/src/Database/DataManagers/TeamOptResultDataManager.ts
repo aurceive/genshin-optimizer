@@ -10,6 +10,32 @@ const targetSchema = z.union([
   z.object({ expression: z.string() }),
 ])
 const constraintSchema = z.object({ target: targetSchema, minimum: z.number() })
+const assignmentSchema = z.record(
+  id,
+  z.array(id).length(allArtifactSlotKeys.length)
+)
+const valueSchema = z.object({
+  objective: z.number(),
+  constraints: z.array(z.number()),
+})
+const curveSchema = z.object({
+  /** By rising stat and falling objective. */
+  points: z.array(
+    z.object({
+      assignment: assignmentSchema,
+      value: valueSchema,
+      /** The value of the plotted target. */
+      stat: z.number(),
+      /** No team with at least this stat has a higher objective. */
+      proven: z.boolean(),
+    })
+  ),
+  /** How many of the planned values of the stat were searched. */
+  done: z.number(),
+  total: z.number(),
+  /** Whether no team has more of the stat than the last point. */
+  maximumProven: z.boolean(),
+})
 const resultSchema = z.object({
   teamId: id,
   config: z.object({
@@ -17,20 +43,21 @@ const resultSchema = z.object({
     constraints: z.array(constraintSchema),
     /** The least level that the main stats counted as. */
     assumedLevel: z.number().optional(),
+    /** What the objective was plotted against. */
+    plot: targetSchema.optional(),
   }),
   status: z.enum(['proven', 'unproven', 'stopped']),
   /** Absent if no team reaches the minima, or none was found yet. */
   best: z
     .object({
-      assignment: z.record(id, z.array(id).length(allArtifactSlotKeys.length)),
-      value: z.object({
-        objective: z.number(),
-        constraints: z.array(z.number()),
-      }),
+      assignment: assignmentSchema,
+      value: valueSchema,
     })
     .optional(),
   /** No team exceeds this value of the objective. */
   limit: z.number().optional(),
+  /** The best teams for more and more of the plotted target. */
+  curve: curveSchema.optional(),
   elapsedMs: z.number().nonnegative(),
   timestamp: z.number(),
 })

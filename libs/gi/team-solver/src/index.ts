@@ -11,6 +11,13 @@ export type {
 export { reachesMinima, setsAllowed } from './problem.js'
 export { createSearchHost } from './searchHost.js'
 export type {
+  TeamCurve,
+  TeamCurveOptions,
+  TeamCurvePoint,
+  TeamCurveValue,
+} from './solveCurve.js'
+export { solveTeamCurve } from './solveCurve.js'
+export type {
   SearchPort,
   TeamSearchEvent,
   TeamSearchOptions,
