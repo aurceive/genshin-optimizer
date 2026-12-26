@@ -1,10 +1,16 @@
 import type { ArtifactSetKey } from '@genshin-optimizer/gi/consts'
 import { allArtifactSlotKeys } from '@genshin-optimizer/gi/consts'
-import type { ArtCharDatabase } from '@genshin-optimizer/gi/db'
+import type {
+  ArtCharDatabase,
+  CustomTarget,
+  ExpressionUnit,
+} from '@genshin-optimizer/gi/db'
+import { validateCustomMultiTarget } from '@genshin-optimizer/gi/db'
 import type { TeamProblem } from '@genshin-optimizer/gi/team-solver'
 import { optimize, precompute } from '@genshin-optimizer/gi/wr'
 import { evaluateCurrentTeamTarget } from './currentTarget'
-import type { TeamAssignment } from './evaluator'
+import { createTeamEvaluator, type TeamAssignment } from './evaluator'
+import { evaluateTeamExpression, parseTeamExpression } from './expression'
 import { hostedWorker, teamFixture } from './fixture.test-util'
 import { createTeamProblem, TeamTargetValueError } from './problem'
 import { searchTeam, type TeamSearchProgress } from './searchTeam'
@@ -255,4 +261,108 @@ it('finds a team for an empty target, which is always 0', async () => {
   expect(best!.value.objective).toBe(0)
   // no team reaches a minimum above it
   expect((await search(1)).best).toBeUndefined()
+})
+
+it('takes an energy recharge goal as a minimum, a steep factor or a price', async () => {
+  const { db, ids, teamId } = teamFixture()
+  addArtifacts(db, 6)
+  const [id] = ids
+  const goal = 1.6
+  const [dmg] = db.teamChars.get(id)!.customMultiTargets
+  const [damage] = dmg.targets
+  const er: CustomTarget = { ...damage, path: ['basic', 'enerRech_'] }
+  const operation = (
+    operation: 'multiplication' | 'division'
+  ): ExpressionUnit => ({
+    type: 'operation',
+    operation,
+  })
+  const tail: ExpressionUnit = { type: 'enclosing', part: 'tail' }
+  const sq: ExpressionUnit = { type: 'function', name: 'sq' }
+  const x: ExpressionUnit = { type: 'function', name: 'x' }
+  db.teamChars.set(id, {
+    customMultiTargets: [
+      dmg,
+      { name: 'er', description: undefined, targets: [er] },
+      {
+        // u^64 / (u^64 + 1), where u = er / goal
+        name: 'soft',
+        description: undefined,
+        targets: [],
+        functions: [
+          {
+            name: 'sq',
+            args: [{ name: 'x' }],
+            expression: [x, operation('multiplication'), x],
+          },
+        ],
+        expression: [
+          { type: 'enclosing', part: 'head', operation: 'sum_fraction' },
+          ...Array<ExpressionUnit>(6).fill(sq),
+          { type: 'target', target: er },
+          operation('division'),
+          { type: 'constant', value: goal },
+          ...Array<ExpressionUnit>(6).fill(tail),
+          { type: 'enclosing', part: 'comma' },
+          { type: 'constant', value: 1 },
+          tail,
+        ],
+      },
+    ],
+  })
+  const priced = validateCustomMultiTarget({
+    name: 'priced',
+    expression: [
+      { type: 'enclosing', part: 'head', operation: 'soft_goal' },
+      { type: 'target', target: er },
+      { type: 'enclosing', part: 'comma' },
+      { type: 'constant', value: goal },
+      tail,
+    ],
+  })!
+  db.teamChars.set(id, ({ customMultiTargets }) => ({
+    customMultiTargets: [...customMultiTargets, priced],
+  }))
+  const { evaluate } = createTeamEvaluator(
+    db,
+    teamId,
+    { teamCharId: id, customTarget: 'dmg' },
+    [{ target: { teamCharId: id, customTarget: 'er' }, minimum: 0 }]
+  )
+  async function search(expression: string) {
+    let last: TeamSearchProgress | undefined
+    for await (const progress of searchTeam(
+      db,
+      teamId,
+      { objective: { expression }, constraints: [] },
+      { threads: 1, createWorker: hostedWorker }
+    ))
+      last = progress
+    expect(last?.status).toBe('proven')
+    const { objective, constraints } = evaluate(last!.best!.assignment)
+    return { dmg: objective, er: constraints[0] }
+  }
+  const free = await search('[Mitya: dmg]')
+  expect(free.er).toBeLessThan(goal)
+  const soft = await search('[Mitya: dmg] * [Mitya: soft]')
+  const best = await search('[Mitya: dmg] * [Mitya: priced]')
+  db.optConfigs.set(db.teamChars.get(id)!.optConfigId, {
+    statFilters: {
+      [JSON.stringify(er.path)]: [{ value: goal * 100, disabled: false }],
+    },
+  })
+  const hard = await search('[Mitya: dmg]')
+  expect(hard.er).toBeGreaterThanOrEqual(goal)
+  // no team that reaches the goal does more damage
+  expect(soft.er).toBeGreaterThanOrEqual(goal)
+  expect(hard.dmg).toBeGreaterThanOrEqual(soft.dmg * (1 - 1e-9))
+  // with a price on both sides neither ignoring the goal nor holding it is better
+  const score = ({ dmg, er }: typeof best) =>
+    dmg *
+    evaluateTeamExpression(
+      parseTeamExpression(`soft_goal(${er}, ${goal})`),
+      () => Number.NaN
+    )
+  for (const other of [free, hard])
+    expect(score(best)).toBeGreaterThanOrEqual(score(other) * (1 - 1e-9))
 })

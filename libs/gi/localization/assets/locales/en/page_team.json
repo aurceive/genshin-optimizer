@@ -159,7 +159,7 @@
       "expression": "Expression",
       "value": "With current builds",
       "empty": "Optional: combine the targets of several members, for example to maximize their sum.",
-      "help": "Combine member targets: [Character: target], numbers, + - * /, min, max, avg, clamp(lo, hi, x), sum_fraction(a, b) = a / (a + b), threshold(x, t, pass, fail) = x >= t ? pass : fail. An empty expression is 0. A chip goes where the cursor is."
+      "help": "Combine member targets: [Character: target], numbers, + - * /, min, max, avg, clamp(lo, hi, x), sum_fraction(a, b) = a / (a + b), soft_goal(x, goal, below = 1, above = 4) is a smooth factor that is 1 at x = goal, falls ever faster below it and grows ever slower above it, threshold(x, t, pass, fail) = x >= t ? pass : fail. An empty expression is 0. A chip goes where the cursor is."
     },
     "member": {
       "configure": "Configure",

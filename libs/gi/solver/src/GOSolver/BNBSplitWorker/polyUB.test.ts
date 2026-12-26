@@ -6,9 +6,11 @@ import {
   frac,
   max,
   min,
+  optimize,
   precompute,
   prod,
   res,
+  softGoal,
   sum,
   threshold,
 } from '@genshin-optimizer/gi/wr'
@@ -327,6 +329,34 @@ function toFakeArts(...stats: number[][]): ArtifactsBySlot {
 }
 
 describe('polyUB', () => {
+  describe('large powers', () => {
+    const power = (node: OptNode, n: number) =>
+      prod(...Array<OptNode>(n).fill(node))
+    const goal = (n: number) => frac(power(prod(er, 1 / 1.8), n), 1)
+
+    // u^64 / (u^64 + 1) used to crash the worker: a product of 64 factors was
+    // expanded, and its linear program had 2^64 rows
+    test.each([3, 8, 64])('bounds a soft goal of degree %i', (n) => {
+      doTest(...optimize([goal(n), prod(atk, dmg_, goal(n))], {}))
+    })
+    test('bounds a goal with a price on both sides', () => {
+      for (const goal of [1.2, 1.7, 3])
+        doTest(
+          ...optimize([softGoal(er, goal), prod(atk, softGoal(er, goal))], {})
+        )
+    })
+    test('bounds a power from below', () => {
+      doTest(...optimize([prod(-1, power(er, 5)), res(power(er, 5))], {}))
+    })
+    test('gives up on a product that is too large', () => {
+      const different = Object.keys(exampleArts.base)
+        .slice(0, 6)
+        .flatMap((key) => [1, 2].map((x) => sum(x, customRead(['dyn', key]))))
+      expect(() => polyUB([prod(...different)], exampleArts)).toThrow(
+        'Too large product'
+      )
+    })
+  })
   describe('simple', () => {
     test('constant', () => {
       const poly = polyUB([constant(5)], exampleArts)

@@ -14,11 +14,11 @@ import type {
   ItemAddress,
 } from '@genshin-optimizer/gi/db'
 import {
-  OperationSpecs,
   initCustomFunction,
   initCustomFunctionArgument,
   initCustomTarget,
   initExpressionUnit,
+  OperationSpecs,
   validateCustomMultiTarget,
 } from '@genshin-optimizer/gi/db'
 import UploadIcon from '@mui/icons-material/Upload'
@@ -142,6 +142,7 @@ export default function AddItemsPanel({
       'average',
       'clamp',
       'sum_fraction',
+      'soft_goal',
     ] as const) {
       result.push(
         <Grid item xs={1.5} key={enclosing}>

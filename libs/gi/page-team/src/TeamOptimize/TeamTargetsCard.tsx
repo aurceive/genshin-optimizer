@@ -34,6 +34,7 @@ const functionSnippets = [
   'clamp(lo, hi, x)',
   'avg(a, b)',
   'sum_fraction(a, b)',
+  'soft_goal(x, goal)',
 ]
 
 /** `name`, or `name 2` and so on if another team target has it. */
