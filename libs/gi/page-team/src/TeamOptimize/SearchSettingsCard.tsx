@@ -53,14 +53,22 @@ export default function SearchSettingsCard({
       </CardContent>
       <Divider />
       <Box
-        display="flex"
-        flexDirection="column"
-        gap={1}
-        sx={{ '.MuiButtonBase-root': { fontSize: '0.7rem' } }}
+        sx={{
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 1,
+          '.MuiButtonBase-root': { fontSize: '0.7rem' },
+        }}
       >
         {constraints.map((row, index) => (
-          // biome-ignore lint/suspicious/noArrayIndexKey: rows have no identity besides their position
-          <Box key={index} display="flex" gap={1}>
+          <Box
+            // biome-ignore lint/suspicious/noArrayIndexKey: rows have no identity besides their position
+            key={index}
+            sx={{
+              display: 'flex',
+              gap: 1,
+            }}
+          >
             <ButtonGroup sx={{ width: '100%' }}>
               <TeamTargetSelector
                 teamId={teamId}
@@ -89,25 +97,27 @@ export default function SearchSettingsCard({
                 )
               }
               size="small"
-              inputProps={{ sx: { textAlign: 'right' } }}
-              InputProps={{
-                sx: { flex: 1, fontSize: '0.9rem' },
-                endAdornment: (
-                  <InputAdornment position="end" sx={{ ml: 0 }}>
-                    <IconButton
-                      edge="end"
-                      disabled={disabled}
-                      title={t('teamOptimizer.constraints.remove')}
-                      onClick={() =>
-                        setConstraints(
-                          constraints.filter((_, i) => i !== index)
-                        )
-                      }
-                    >
-                      <DeleteForeverIcon sx={{ fontSize: '1.25rem' }} />
-                    </IconButton>
-                  </InputAdornment>
-                ),
+              slotProps={{
+                htmlInput: { sx: { textAlign: 'right' } },
+                input: {
+                  sx: { flex: 1, fontSize: '0.9rem' },
+                  endAdornment: (
+                    <InputAdornment position="end" sx={{ ml: 0 }}>
+                      <IconButton
+                        edge="end"
+                        disabled={disabled}
+                        title={t('teamOptimizer.constraints.remove')}
+                        onClick={() =>
+                          setConstraints(
+                            constraints.filter((_, i) => i !== index)
+                          )
+                        }
+                      >
+                        <DeleteForeverIcon sx={{ fontSize: '1.25rem' }} />
+                      </IconButton>
+                    </InputAdornment>
+                  ),
+                },
               }}
             />
           </Box>

@@ -116,7 +116,12 @@ export default function TeamTargetsCard({
       <Divider />
       <CardContent sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
         {!targets.length && (
-          <Typography variant="body2" color="text.secondary">
+          <Typography
+            variant="body2"
+            sx={{
+              color: 'text.secondary',
+            }}
+          >
             {t('teamOptimizer.teamTargets.empty')}
           </Typography>
         )}
@@ -247,7 +252,13 @@ function TeamTargetRow({
   } as const
   return (
     <CardThemed sx={{ p: 1, display: 'flex', flexDirection: 'column', gap: 1 }}>
-      <Box display="flex" gap={1} alignItems="center">
+      <Box
+        sx={{
+          display: 'flex',
+          gap: 1,
+          alignItems: 'center',
+        }}
+      >
         <TextFieldLazy
           size="small"
           label={t('teamOptimizer.teamTargets.name')}
@@ -281,7 +292,7 @@ function TeamTargetRow({
           onChange({ ...target, expression: draft })
         }
         error={'error' in status}
-        InputProps={{ sx: { fontFamily: 'monospace' } }}
+        slotProps={{ input: { sx: { fontFamily: 'monospace' } } }}
       />
       {'error' in status ? (
         // as high as the value: the chips must not move while one is typing
@@ -294,10 +305,21 @@ function TeamTargetRow({
           <strong>{status.value?.toLocaleString()}</strong>
         </Typography>
       )}
-      <Typography variant="caption" color="text.secondary">
+      <Typography
+        variant="caption"
+        sx={{
+          color: 'text.secondary',
+        }}
+      >
         {t('teamOptimizer.teamTargets.help')}
       </Typography>
-      <Box display="flex" flexWrap="wrap" gap={0.5}>
+      <Box
+        sx={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          gap: 0.5,
+        }}
+      >
         {members.flatMap(({ characterKey, targets }) =>
           targets.map((name) => (
             <Chip
