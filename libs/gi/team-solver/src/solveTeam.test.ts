@@ -79,10 +79,11 @@ describe('solving a team', () => {
 
   it('shares the work of the fronts among all threads', async () => {
     const parts = [0, 0, 0]
+    let staged = 0
     for (let seed = 1; seed <= 6; seed++) {
       const { problem, verify, best, count } = setup(seed * 7919)
       let id = 0
-      const { last } = await solve(problem, {
+      const { last, events } = await solve(problem, {
         verify,
         threads: 3,
         createWorker: () => {
@@ -94,8 +95,15 @@ describe('solving a team', () => {
         },
       })
       expect(last.status).toBe('proven')
+      expect(last.stage).toBeUndefined()
+      for (const { stage } of events)
+        if (stage?.done !== undefined) {
+          staged++
+          expect(stage.done).toBeLessThanOrEqual(stage.total!)
+        }
       if (count) expect(last.best!.value.objective).toBeCloseTo(best, 6)
     }
+    expect(staged).toBeGreaterThan(0)
     for (const count of parts) expect(count).toBeGreaterThan(10)
   })
 

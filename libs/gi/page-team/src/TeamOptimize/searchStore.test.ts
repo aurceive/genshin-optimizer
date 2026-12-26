@@ -1,6 +1,11 @@
 import { createFinishAlert } from './finishAlert'
 import { teamFixture } from './fixture.test-util'
-import { createTeamSearchStore, type TeamSearchRunner } from './searchStore'
+import {
+  addMoment,
+  createTeamSearchStore,
+  type SearchMoment,
+  type TeamSearchRunner,
+} from './searchStore'
 
 const progress = { status: 'running' } as const
 
@@ -175,4 +180,25 @@ it('knows when the database is no longer the one that is searched', async () => 
   // a finished search is still shown
   database.teams.set(teamId, { name: 'a third' })
   expect(store.get()!.changed).toBe(true)
+})
+
+it('keeps every better team and only some changes of the limit', () => {
+  let history: readonly SearchMoment[] = []
+  const add = (moment: SearchMoment) => {
+    history = addMoment(history, moment)
+  }
+  add({ time: 0 })
+  expect(history).toEqual([])
+  add({ time: 1, best: 5 })
+  add({ time: 2, best: 5 })
+  add({ time: 3, best: 5, limit: 100 })
+  add({ time: 4, best: 5, limit: 99.999 })
+  expect(history.map(({ time }) => time)).toEqual([1, 3])
+  for (let i = 0; i < 2000; i++)
+    add({ time: 5 + i, best: 6 + Math.floor(i / 500), limit: 90 - i / 50 })
+  expect(history.length).toBeLessThanOrEqual(400)
+  expect(new Set(history.map(({ best }) => best))).toEqual(
+    new Set([5, 6, 7, 8, 9])
+  )
+  expect(history.at(-1)!.time).toBe(2004)
 })

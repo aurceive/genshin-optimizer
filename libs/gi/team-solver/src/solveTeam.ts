@@ -1,5 +1,5 @@
 import { BOUND_TOLERANCE } from './bounds.js'
-import type { FrontPoint, FrontWork } from './frontSearch.js'
+import type { FrontPoint, FrontWork, SearchStage } from './frontSearch.js'
 import {
   reachesMinima,
   type Team,
@@ -30,6 +30,8 @@ export type TeamSearchEvent = {
   best?: { team: Team; value: TeamValue }
   /** No team exceeds this. */
   limit?: number
+  /** While the fronts are searched. */
+  stage?: SearchStage
 }
 
 export type TeamSearchOptions = {
@@ -105,10 +107,13 @@ export async function* solveTeam(
   let limit = Number.POSITIVE_INFINITY
   let fronts = 'searching' as 'searching' | 'proven' | 'undecided'
   let seed = 0
+  let stage: SearchStage | undefined
 
   const workers: SearchPort[] = []
   /** What each worker is doing; undefined once it is free. */
   const jobs: ('prepare' | 'fronts' | 'work' | 'start' | undefined)[] = []
+  /** Plans in the part of the shared work that each worker does. */
+  const plansOf: number[] = []
   /** Work that the front search waits for. */
   let shared:
     | { parts: FrontWork[]; left: number; builds: FrontPoint[] }
@@ -147,6 +152,7 @@ export async function* solveTeam(
       } else if (shared?.parts.length) {
         jobs[id] = 'work'
         const work = shared.parts.shift()!
+        plansOf[id] = work.plans.length
         workers[id].postMessage({ command: 'work', id: sharedId, work, record })
       } else if ((id || fronts !== 'searching') && wantsStart()) {
         running++
@@ -181,6 +187,9 @@ export async function* solveTeam(
       case 'limit':
         limit = Math.min(limit, reply.limit)
         return
+      case 'stage':
+        stage = reply.stage
+        return
       case 'share': {
         const { plans, ...work } = reply.work
         const count = Math.min(plans.length, threads * PARTS_PER_THREAD)
@@ -199,6 +208,8 @@ export async function* solveTeam(
         if (!shared || reply.id !== sharedId) return
         if (!reply.builds) return finishShared(undefined)
         for (const build of reply.builds) shared.builds.push(build)
+        if (stage?.done !== undefined)
+          stage = { ...stage, done: stage.done + plansOf[from] }
         if (!--shared.left) finishShared(shared.builds)
         return
       case 'startDone':
@@ -234,6 +245,7 @@ export async function* solveTeam(
     return {
       status,
       ...(best && { best }),
+      ...(status === 'running' && fronts === 'searching' && stage && { stage }),
       ...(status !== 'proven' && Number.isFinite(top) && { limit: top }),
     }
   }
@@ -272,7 +284,7 @@ export async function* solveTeam(
       return
     }
     launch()
-    let reported: { at: number; limit: number } | undefined
+    let reported: { at: number; limit: number; stage?: SearchStage } | undefined
     for (;;) {
       const message = await next()
       const stopping = signal?.aborted || message.from === 'abort'
@@ -301,10 +313,11 @@ export async function* solveTeam(
       if (
         !reported ||
         improved ||
-        (limit !== reported.limit && now - reported.at > LIMIT_EVERY_MS)
+        ((limit !== reported.limit || stage !== reported.stage) &&
+          now - reported.at > LIMIT_EVERY_MS)
       ) {
         yield event('running')
-        reported = { at: now, limit }
+        reported = { at: now, limit, stage }
       }
     }
   } finally {
