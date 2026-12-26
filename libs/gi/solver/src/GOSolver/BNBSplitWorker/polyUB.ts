@@ -99,6 +99,26 @@ function interpolate(
   return slopePoint((y1 - y0) / (x1 - x0), x0, y0, poly)
 }
 
+/**
+ * Equal factors from this many on are bounded as a power of one number. A
+ * product of `n` factors costs `linbound` a linear program with `2^n` rows.
+ */
+const MIN_POWER = 3
+
+/** A bound of `x^n`, which is convex, for `0 <= min <= x <= max`. */
+function powerP(
+  min: number,
+  max: number,
+  n: number,
+  poly: PolynomialWithBounds,
+  upper: boolean
+): PolynomialWithBounds {
+  return upper
+    ? interpolate(min, min ** n, max, max ** n, poly, upper)
+    : // the tangent at `min` is never negative
+      slopePoint(n * min ** (n - 1), min, min ** n, poly)
+}
+
 export function polyUB(
   nodes: OptNode[],
   arts: ArtifactsBySlot
@@ -170,25 +190,29 @@ export function polyUB(
               .filter((op) => op.operation === 'const')
               .map((c) => (c as ConstantNode<number>).value)
           )
-          const polys = f.operands
-            .filter((op) => op.operation !== 'const')
-            .map((op) => {
-              const { min, max } = minMaxes.get(op)!
-              const sign = min === 0 ? max : min
-              const ctx = signf * sign > 0 ? context : oppositeContext
-              const p = map(op, ctx)
+          // Equal operands are the same object once optimized
+          const powers = new Map<OptNode, number>()
+          for (const op of f.operands)
+            if (op.operation !== 'const')
+              powers.set(op, (powers.get(op) ?? 0) + 1)
+          const polys = [...powers].flatMap(([op, n]) => {
+            const { min, max } = minMaxes.get(op)!
+            const sign = min === 0 ? max : min
+            const ctx = signf * sign > 0 ? context : oppositeContext
+            const p = map(op, ctx)
 
-              if (
-                (ctx === lower && max > 0 && p.min < -min) ||
-                (ctx === upper && min < 0 && p.max > -max)
+            if (
+              (ctx === lower && max > 0 && p.min < -min) ||
+              (ctx === upper && min < 0 && p.max > -max)
+            )
+              throw new PolyError(
+                'Unallowed large crossing post approximation',
+                operation
               )
-                throw new PolyError(
-                  'Unallowed large crossing post approximation',
-                  operation
-                )
 
-              return p
-            })
+            if (n < MIN_POWER || min < 0) return Array(n).fill(p)
+            return [powerP(min, max, n, p, ctx === upper)]
+          })
           return prodP(k, ...polys)
         }
         case 'min':
@@ -318,8 +342,20 @@ function weightedReadM(key: string, v: number): Monomial {
 function sumM(...monomials: Monomial[][]): Monomial[] {
   return monomials.flat()
 }
+/** Beyond these, expanding a formula takes too long or runs out of memory. */
+const MAX_DEGREE = 10
+const MAX_MONOMIALS = 2 ** 16
+
 function prodM(...monomials: Monomial[][]): Monomial[] {
   monomials = monomials.map((mons) => mons.filter((m) => m.$k))
+  const count = monomials.reduce((total, mons) => total * mons.length, 1)
+  const degree = monomials.reduce(
+    (total, mons) =>
+      total + mons.reduce((max, m) => Math.max(max, m.terms.length), 0),
+    0
+  )
+  if (count > MAX_MONOMIALS || (count && degree > MAX_DEGREE))
+    throw new PolyError('Too large product', 'mul')
   return cartesian(...monomials).map((monos) =>
     monos.reduce(
       (ret, nxt) => {

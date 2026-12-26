@@ -3,11 +3,11 @@ import {
   zodString,
 } from '@genshin-optimizer/common/database'
 import {
-  type CharacterKey,
   allAdditiveReactions,
   allAmpReactionKeys,
   allInfusionAuraElementKeys,
   allMultiOptHitModeKeys,
+  type CharacterKey,
 } from '@genshin-optimizer/gi/consts'
 import type { InputPremodKey } from '@genshin-optimizer/gi/wr-types'
 import { allInputPremodKeys } from '@genshin-optimizer/gi/wr-types'
@@ -69,6 +69,7 @@ const ExpressionOperations = [
   'average',
   'clamp',
   'sum_fraction',
+  'soft_goal',
 ] as const
 export type ExpressionOperation = (typeof ExpressionOperations)[number]
 export const isExpressionOperation = (op: unknown): op is ExpressionOperation =>
@@ -81,6 +82,7 @@ const EnclosingOperations = [
   'average',
   'clamp',
   'sum_fraction',
+  'soft_goal',
 ] as const
 export type EnclosingOperation = (typeof EnclosingOperations)[number]
 export const isEnclosing = (op: unknown): op is EnclosingOperation =>
@@ -157,6 +159,11 @@ export const OperationSpecs: Record<
   sum_fraction: tes('sum_fraction', {
     arity: { min: 2, max: 2 },
     description: 'sum_fraction(x1, x2) = x1 / (x1 + x2)',
+  }),
+  soft_goal: tes('soft_goal', {
+    arity: { min: 2, max: 4 },
+    description:
+      'soft_goal(x, goal, below = 1, above = 4): a factor that is 1 at the goal, falls ever faster below it and grows ever slower above it, up to 1 + 1 / above. With u = x / goal: 1 - (1 - u) / (1 - below * (1 - u)) under the goal, but not less than 0, and 1 + (u - 1) / (1 + above * (u - 1)) over it. An energy recharge of 180% is 1.8.',
   }),
 } as const
 
