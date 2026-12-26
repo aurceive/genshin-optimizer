@@ -160,7 +160,32 @@
       "expression": "Expression",
       "value": "With current builds",
       "empty": "Optional: combine the targets of several members, for example to maximize their sum.",
-      "help": "Combine member targets: [Character: target], numbers, + - * /, min, max, avg, clamp(lo, hi, x), sum_fraction(a, b) = a / (a + b), soft_goal(x, goal, below = 1, above = 4) is a smooth factor that is 1 at x = goal, falls ever faster below it and grows ever slower above it, threshold(x, t, pass, fail) = x >= t ? pass : fail. An empty expression is 0. A chip goes where the cursor is."
+      "help": "Combine member targets: [Character: target], [Team: rotation], numbers, + - * /, min, max, avg, clamp(lo, hi, x), sum_fraction(a, b) = a / (a + b), soft_goal(x, goal, below = 1, above = 4) is a smooth factor that is 1 at x = goal, falls ever faster below it and grows ever slower above it, threshold(x, t, pass, fail) = x >= t ? pass : fail. An empty expression is 0. A chip goes where the cursor is."
+    },
+    "rotation": {
+      "import": "Import rotation",
+      "title": "Import a rotation",
+      "description": "Paste the attacks exported from Stellar Optimizer (“Export attacks” in its team optimizer) or open them as a file. The rotation becomes a team target: every hit is calculated with the buffs and the character on the field that it has there.",
+      "label": "Exported attacks (JSON)",
+      "file": "Open a file",
+      "name": "Name",
+      "defaultName": "Rotation",
+      "invalid": "This is not a Stellar Optimizer rotation.",
+      "noAttacks": "None of its attacks can be calculated for this team.",
+      "replaces": "Replaces the rotation of the same name.",
+      "hits": "hits: {{hits}}",
+      "seconds": "{{time}} s",
+      "contexts": "combinations of buffs: {{count}}",
+      "missingCharacters": "Not in this team, left out:",
+      "unknownAttacks": "Attacks that are not in this app, left out (hits per rotation):",
+      "unknownBuffs": "Buffs that are not in this app, ignored:",
+      "otherWeapons": "The rotation counts on weapons that the members do not have here. Their buffs will not count:",
+      "simplified": "Calculated without these details of Stellar Optimizer (hits per rotation):",
+      "fixed": "The hits and buff times stay as they are in the rotation, whatever artifacts are found. Other conditional buffs are taken from the members’ settings.",
+      "confirm": "Import",
+      "cancel": "Cancel",
+      "list": "Rotations",
+      "remove": "Remove the rotation"
     },
     "member": {
       "configure": "Configure",

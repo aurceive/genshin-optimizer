@@ -1,4 +1,3 @@
-import { objPathValue } from '@genshin-optimizer/common/util'
 import type { ArtifactSlotKey } from '@genshin-optimizer/gi/consts'
 import { allArtifactSlotKeys } from '@genshin-optimizer/gi/consts'
 import type {
@@ -13,9 +12,21 @@ import { getTeamDataCalc } from '../hooks/useTeamData'
 import { createTeamArtifactFilters } from './artifactFilters'
 import { artifactOverride } from './assumedLevel'
 import { evaluateTeamExpression } from './expression'
+import {
+  checkRotation,
+  evaluateRotation,
+  findRotation,
+  memberDataReader,
+} from './rotation'
 import { artifactSetRules } from './setRules'
 import { hasStatMinimums, memberStatMinimums } from './statMinimums'
-import { resolveTeamTargetSpec, type TeamTarget } from './target'
+import {
+  type MemberTarget,
+  resolveTeamRef,
+  resolveTeamTargetSpec,
+  teamTargetKey,
+} from './target'
+import { customTargetNode } from './targetNode'
 
 /** Artifact IDs of each member (by teamCharId), in slot order. */
 export type TeamAssignment = Record<string, string[]>
@@ -70,12 +81,19 @@ export function createTeamEvaluator(
   const specs = [objective, ...constraints.map(({ target }) => target)].map(
     (spec) => resolveTeamTargetSpec(spec, internalMembers)
   )
-  const leafKey = ({ teamCharId, customTarget }: TeamTarget) =>
-    JSON.stringify([teamCharId, customTarget])
   const uniqueLeaves = new Map(
-    specs.flatMap(({ leaves }) => leaves.map((leaf) => [leafKey(leaf), leaf]))
+    specs.flatMap(({ leaves }) =>
+      leaves.map((leaf) => [teamTargetKey(leaf), leaf])
+    )
   )
-  const targets = [...uniqueLeaves.values()].map((target) => {
+  const leaves = [...uniqueLeaves.values()]
+  const rotations = leaves.flatMap((leaf) =>
+    'rotation' in leaf ? [findRotation(database, teamId, leaf.rotation)] : []
+  )
+  const memberTargets = leaves.filter(
+    (leaf): leaf is MemberTarget => !('rotation' in leaf)
+  )
+  const targets = memberTargets.map((target) => {
     const owner = internalMembers.find(
       ({ teamCharId }) => teamCharId === target.teamCharId
     )
@@ -224,19 +242,25 @@ export function createTeamEvaluator(
       }
     )
     const leafValue = new Map(
-      targets.map((target, i) => [leafKey(target), leafValues[i]])
+      targets.map((target, i) => [teamTargetKey(target), leafValues[i]])
     )
+    for (const { name } of rotations)
+      leafValue.set(
+        teamTargetKey({ rotation: name }),
+        evaluateRotation(database, teamId, name, assignment, assumedLevel)
+      )
     const values = specs.map(({ leaves, expression }) =>
       expression
-        ? evaluateTeamExpression(expression, (character, customTarget) => {
-            const member = internalMembers.find(
-              ({ characterKey }) => characterKey === character
-            )!
-            return leafValue.get(
-              leafKey({ teamCharId: member.teamCharId, customTarget })
-            )!
-          })
-        : leafValue.get(leafKey(leaves[0]))!
+        ? evaluateTeamExpression(
+            expression,
+            (character, customTarget) =>
+              leafValue.get(
+                teamTargetKey(
+                  resolveTeamRef(character, customTarget, internalMembers)
+                )
+              )!
+          )
+        : leafValue.get(teamTargetKey(leaves[0]))!
     )
     if (
       values.some(
@@ -262,22 +286,12 @@ export function createTeamEvaluator(
    * calculator would take it for zero.
    */
   function checkTargets() {
+    const dataOf = memberDataReader(database, teamId)
+    for (const rotation of rotations) checkRotation(rotation, dataOf)
     for (const { owner, index } of targets) {
-      const data = getTeamDataCalc(
-        database,
-        teamId,
-        database.gender,
-        owner.teamCharId
-      )?.[owner.characterKey]?.target.data[0]
+      const data = dataOf(owner.characterKey)
       const check = ({ path }: CustomTarget) => {
-        const steps = path.flatMap((step) =>
-          step === 'meta' ? [] : step === 'ops' ? ['operands'] : [step]
-        )
-        const node =
-          steps[0] === 'teamBuff'
-            ? steps[1] && objPathValue(data?.teamBuff, steps[1].split(':'))
-            : objPathValue(data?.display, steps)
-        if (!node || typeof node !== 'object' || !('operation' in node))
+        if (!customTargetNode(data, path))
           throw new Error(`Unresolved custom target path ${path.join('.')}`)
       }
       const spec = owner.member.customMultiTargets[index]
