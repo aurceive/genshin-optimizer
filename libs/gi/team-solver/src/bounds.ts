@@ -19,12 +19,16 @@ export function compileIntervalTargets(
   keyIndex: ReadonlyMap<string, number>
 ): (lo: Float64Array, hi: Float64Array) => Float64Array {
   const names = new Map<OptNode, [string, string]>()
-  let body = ''
-  let i = 0
+  const lines: string[] = []
+  let count = 0
   function emit(lo: string, hi: string): [string, string] {
-    const name = `${i++}`
-    body += `const l${name}=${lo},h${name}=${hi};\n`
-    return [`l${name}`, `h${name}`]
+    const l = `v${count++}`
+    const h = `v${count++}`
+    lines.push(
+      `const ${l}=all[${l.slice(1)}]=${lo};`,
+      `const ${h}=all[${h.slice(1)}]=${hi};`
+    )
+    return [l, h]
   }
   function visit(n: OptNode): [string, string] {
     const cached = names.get(n)
@@ -102,10 +106,17 @@ export function compileIntervalTargets(
     return result
   }
   const outputs = roots.map(visit)
+  const parts = cut([
+    ...lines,
+    ...outputs.map(([l, h], k) => `out[${2 * k}]=${l};out[${2 * k + 1}]=${h};`),
+  ])
   const source = `function res(r){if(r<0)return 1-r/2;else if(r>=0.75)return 1/(r*4+1);return 1-r}
-return function(lo,hi){
-${body}const out=new Float64Array(${roots.length * 2});
-${outputs.map(([l, h], k) => `out[${2 * k}]=${l};out[${2 * k + 1}]=${h};`).join('\n')}
+const all=new Float64Array(${count});
+let lo,hi,out;
+${parts.map((text, i) => `function part${i}(){\n${text}}`).join('\n')}
+return function(low,high){
+lo=low;hi=high;out=new Float64Array(${roots.length * 2});
+${parts.map((_, i) => `part${i}();`).join('')}
 return out}`
   return new Function(source)() as (
     lo: Float64Array,
