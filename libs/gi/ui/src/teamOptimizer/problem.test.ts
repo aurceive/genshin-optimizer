@@ -13,7 +13,11 @@ import { createTeamEvaluator, type TeamAssignment } from './evaluator'
 import { evaluateTeamExpression, parseTeamExpression } from './expression'
 import { hostedWorker, teamFixture } from './fixture.test-util'
 import { createTeamProblem, TeamTargetValueError } from './problem'
-import { searchTeam, type TeamSearchProgress } from './searchTeam'
+import {
+  exportSearchDatabase,
+  searchTeam,
+  type TeamSearchProgress,
+} from './searchTeam'
 
 const sum = {
   expression: '[Mitya: dmg] + 2 * [Odette: dmg] * [Sucrose: dmg]',
@@ -211,7 +215,7 @@ it('searches the team as it was at the start', async () => {
   const search = async (onEvent?: () => void) => {
     const events: TeamSearchProgress[] = []
     for await (const event of searchTeam(
-      db,
+      exportSearchDatabase(db),
       teamId,
       { objective: sum, constraints: [] },
       { createWorker: hostedWorker }
@@ -246,7 +250,7 @@ it('finds a team for an empty target, which is always 0', async () => {
   const search = async (minimum: number) => {
     let last: TeamSearchProgress | undefined
     for await (const event of searchTeam(
-      db,
+      exportSearchDatabase(db),
       teamId,
       {
         objective: { expression: '' },
@@ -276,7 +280,7 @@ it('plots the objective against another target', async () => {
   const constraints = [{ target: objective, minimum: 1 }]
   const events: TeamSearchProgress[] = []
   for await (const event of searchTeam(
-    db,
+    exportSearchDatabase(db),
     teamId,
     { objective, constraints, plot },
     { createWorker: hostedWorker }
@@ -373,7 +377,7 @@ it('takes an energy recharge goal as a minimum, a steep factor or a price', asyn
   async function search(expression: string) {
     let last: TeamSearchProgress | undefined
     for await (const progress of searchTeam(
-      db,
+      exportSearchDatabase(db),
       teamId,
       { objective: { expression }, constraints: [] },
       { threads: 1, createWorker: hostedWorker }

@@ -1,4 +1,4 @@
-import { searchTeam } from '@genshin-optimizer/gi/ui'
+import { searchTeamOffThread } from '@genshin-optimizer/gi/ui'
 import { useSyncExternalStore } from 'react'
 import { createFinishAlert } from './finishAlert'
 import { createTeamSearchStore, type TeamSearchRun } from './searchStore'
@@ -6,7 +6,7 @@ import { createTeamSearchStore, type TeamSearchRun } from './searchStore'
 /** The app's only team search. */
 export const teamSearchStore = createTeamSearchStore(
   ({ database, teamId, config, threads, signal }) =>
-    searchTeam(database, teamId, config, { threads, signal })
+    searchTeamOffThread(database, teamId, config, { threads, signal })
 )
 
 /** The bell beside the button that starts the search. */

@@ -20,6 +20,8 @@ export type TeamSearchRun = Readonly<{
   config: TeamSearchConfig
   running: boolean
   stopping: boolean
+  /** Whether the database may differ from the one that is searched. */
+  changed: boolean
   progress?: TeamSearchProgress
   time: { start: number; end?: number }
   error?: Error
@@ -62,12 +64,10 @@ export function createTeamSearchStore(runner: TeamSearchRunner) {
   }
 
   async function drive(request: TeamSearchRequest, own: AbortController) {
-    const unfollow = request.database.teams.follow(
-      request.teamId,
-      (_key, reason) => {
-        if (reason === 'remove') own.abort()
-      }
-    )
+    const { database, teamId } = request
+    const unfollow = database.teams.follow(teamId, (_key, reason) => {
+      if (reason === 'remove') own.abort()
+    })
     try {
       for await (const progress of runner({ ...request, signal: own.signal })) {
         const { best, curve } = run!.progress ?? {}
@@ -87,6 +87,35 @@ export function createTeamSearchStore(runner: TeamSearchRunner) {
         stopping: false,
         time: { ...run!.time, end: Date.now() },
       })
+    }
+  }
+
+  let unwatch = () => {}
+  /** Notes the first change of anything that the values of teams depend on. */
+  function watch({ database }: TeamSearchRequest) {
+    unwatch()
+    const change = () => {
+      unwatch()
+      update({ changed: true })
+    }
+    const { gender } = database
+    const unfollows = [
+      // the rest of it changes whenever anything is saved
+      database.dbMeta.follow(() => {
+        if (database.gender !== gender) change()
+      }),
+      database.teams.followAny(change),
+      database.teamChars.followAny(change),
+      database.optConfigs.followAny(change),
+      database.chars.followAny(change),
+      database.weapons.followAny(change),
+      database.arts.followAny(change),
+      database.builds.followAny(change),
+      database.buildTcs.followAny(change),
+    ]
+    unwatch = () => {
+      for (const unfollow of unfollows) unfollow()
+      unwatch = () => {}
     }
   }
 
@@ -110,8 +139,10 @@ export function createTeamSearchStore(runner: TeamSearchRunner) {
         config,
         running: true,
         stopping: false,
+        changed: false,
         time: { start: Date.now() },
       })
+      watch(request)
       void drive(request, controller)
       return true
     },
@@ -122,7 +153,9 @@ export function createTeamSearchStore(runner: TeamSearchRunner) {
     },
     /** Forgets a finished run, so that a saved result can be shown. */
     dismiss() {
-      if (run && !run.running) publish(undefined)
+      if (!run || run.running) return
+      unwatch()
+      publish(undefined)
     },
   }
 }

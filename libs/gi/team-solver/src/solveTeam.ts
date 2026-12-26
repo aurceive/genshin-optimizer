@@ -42,7 +42,8 @@ export type TeamSearchOptions = {
   known?: Team
   threads?: number
   signal?: AbortSignal
-  createWorker?: () => SearchPort
+  /** Starts a thread that passes its messages to a `createSearchHost`. */
+  createWorker: () => SearchPort
   /** Replaces `QUIET_MS`. */
   quietMs?: number
 }
@@ -62,9 +63,6 @@ type Message =
   | { from: number; reply: SearchReply }
   | { from: 'abort' | 'quiet' }
 
-const createSearchWorker = (): SearchPort =>
-  new Worker(new URL('./searchWorker.ts', import.meta.url), { type: 'module' })
-
 /**
  * Finds the best team and proves it, off this thread.
  *
@@ -83,9 +81,8 @@ export async function* solveTeam(
   problem: TeamProblem,
   options: TeamSearchOptions
 ): AsyncGenerator<TeamSearchEvent, void> {
-  const { verify, signal } = options
+  const { verify, signal, createWorker } = options
   const threads = Math.max(1, options.threads ?? 2)
-  const createWorker = options.createWorker ?? createSearchWorker
 
   const inbox: Message[] = []
   let wake: (() => void) | undefined

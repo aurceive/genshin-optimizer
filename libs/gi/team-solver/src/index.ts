@@ -9,6 +9,7 @@ export type {
   TeamValue,
 } from './problem.js'
 export { reachesMinima, setsAllowed } from './problem.js'
+export type { SearchCommand, SearchReply } from './searchHost.js'
 export { createSearchHost } from './searchHost.js'
 export type {
   TeamCurve,
