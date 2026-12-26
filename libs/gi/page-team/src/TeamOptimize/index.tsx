@@ -8,6 +8,7 @@ import { CharacterName } from '@genshin-optimizer/gi/ui'
 import { Alert, Box, Grid, Typography } from '@mui/material'
 import { memo, useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
+import ArtifactFiltersCardBase from './ArtifactFiltersCard'
 import AssumedLevelCard from './AssumedLevelCard'
 import ExportProblemMenu from './ExportProblemMenu'
 import { teamInputSummary } from './inputSummary'
@@ -20,6 +21,7 @@ import { useTeamSearch } from './teamSearch'
 
 // These cards calculate whole teams: they must not render again unless their own
 // data changes.
+const ArtifactFiltersCard = memo(ArtifactFiltersCardBase)
 const MemberSettings = memo(MemberSettingsBase)
 const TeamTargetsCard = memo(TeamTargetsCardBase)
 
@@ -94,6 +96,7 @@ function TeamOptimizePage({ teamId }: { teamId: string }) {
             onChange={setSettings}
             disabled={running}
           />
+          <ArtifactFiltersCard teamId={teamId} disabled={running} />
           <SearchSettingsCard
             teamId={teamId}
             settings={settings}
@@ -119,7 +122,7 @@ function TeamOptimizePage({ teamId }: { teamId: string }) {
   )
 }
 
-/** Says which settings of the members the team search treats differently. */
+/** Says which members have no artifact for some slot. */
 function InputNotices({ teamId }: { teamId: string }) {
   const { t } = useTranslation('page_team')
   const database = useDatabase()
@@ -132,11 +135,7 @@ function InputNotices({ teamId }: { teamId: string }) {
     () => teamInputSummary(database, teamId),
     [database, teamId, team, teamChars, optConfigs, arts]
   )
-  const incomplete = summary.members.filter(
-    ({ emptySlots }) => emptySlots.length
-  )
-  const shared =
-    summary.excludedArtifacts > 0 || summary.excludedLocations.length > 0
+  const incomplete = summary.filter(({ emptySlots }) => emptySlots.length)
   return (
     <>
       {incomplete.map(({ teamCharId, characterKey }) => (
@@ -145,14 +144,6 @@ function InputNotices({ teamId }: { teamId: string }) {
           {t('teamOptimizer.input.emptySlot')}
         </Alert>
       ))}
-      {shared && (
-        <Alert severity="info">
-          {t('teamOptimizer.input.shared', {
-            artifacts: summary.excludedArtifacts,
-            characters: summary.excludedLocations.length,
-          })}
-        </Alert>
-      )}
     </>
   )
 }

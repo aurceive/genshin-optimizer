@@ -3,7 +3,7 @@ import {
   useDataManagerValues,
 } from '@genshin-optimizer/common/database-ui'
 import { useBoolState } from '@genshin-optimizer/common/react-util'
-import { CardThemed, SqBadge } from '@genshin-optimizer/common/ui'
+import { CardThemed } from '@genshin-optimizer/common/ui'
 import { charKeyToLocCharKey } from '@genshin-optimizer/gi/consts'
 import type { LoadoutDatum } from '@genshin-optimizer/gi/db'
 import type { TeamCharacterContextObj } from '@genshin-optimizer/gi/db-ui'
@@ -13,14 +13,12 @@ import {
   useCharacter,
   useDatabase,
   useDBMeta,
-  useOptConfig,
   useTeam,
   useTeamChar,
 } from '@genshin-optimizer/gi/db-ui'
 import { getCharStat } from '@genshin-optimizer/gi/stats'
 import type { dataContextObj } from '@genshin-optimizer/gi/ui'
 import {
-  ArtifactLevelSlider,
   CharacterName,
   DataContext,
   DocumentDisplay,
@@ -47,10 +45,8 @@ import { useTranslation } from 'react-i18next'
 import { CustomMultiTargetButton } from '../CharacterDisplay/CustomMultiTarget/CustomMultiTargetButton'
 import ArtifactSetConfig from '../CharacterDisplay/Tabs/TabOptimize/Components/ArtifactSetConfig'
 import BonusStatsCard from '../CharacterDisplay/Tabs/TabOptimize/Components/BonusStatsCard'
-import ExcludeArt from '../CharacterDisplay/Tabs/TabOptimize/Components/ExcludeArt'
 import MainStatSelectionCard from '../CharacterDisplay/Tabs/TabOptimize/Components/MainStatSelectionCard'
 import StatFilterCard from '../CharacterDisplay/Tabs/TabOptimize/Components/StatFilterCard'
-import UseEquipped from '../CharacterDisplay/Tabs/TabOptimize/Components/UseEquipped'
 import { memberPool } from './inputSummary'
 
 type Props = {
@@ -114,10 +110,6 @@ function PanelContent({
   const { gender } = useDBMeta()
   const team = useTeam(teamId)
   const { teamCharId } = loadout
-  const {
-    teamChar: { optConfigId },
-  } = useContext(TeamCharacterContext)
-  const config = useOptConfig(optConfigId)!
   const teamChars = useDataManagerValues(database.teamChars)
   const optConfigs = useDataManagerEntries(database.optConfigs)
   const arts = useDataManagerValues(database.arts)
@@ -125,8 +117,6 @@ function PanelContent({
     () => memberPool(database, teamId, teamCharId),
     [database, teamId, teamCharId, team, teamChars, optConfigs, arts]
   )
-  const set = (change: Parameters<typeof database.optConfigs.set>[1]) =>
-    database.optConfigs.set(optConfigId, change)
   return (
     <CardThemed sx={{ border: 2, borderColor: 'success.main' }}>
       <CardContent
@@ -189,23 +179,6 @@ function PanelContent({
             }}
           >
             <CardThemed bgt="light">
-              <CardContent sx={{ display: 'flex', gap: 1 }}>
-                <Typography sx={{ fontWeight: 'bold' }}>
-                  {t('teamOptimizer.member.level')}
-                </Typography>
-                <SqBadge color="info">{pool.level}</SqBadge>
-              </CardContent>
-              <Divider />
-              <ArtifactLevelSlider
-                levelLow={config.levelLow}
-                levelHigh={config.levelHigh}
-                setLow={(levelLow) => set({ levelLow })}
-                setHigh={(levelHigh) => set({ levelHigh })}
-                setBoth={(levelLow, levelHigh) => set({ levelLow, levelHigh })}
-                disabled={disabled}
-              />
-            </CardThemed>
-            <CardThemed bgt="light">
               <CardContent>
                 <Typography sx={{ fontWeight: 'bold' }}>
                   {t('teamOptimizer.member.mainStats')}
@@ -213,7 +186,7 @@ function PanelContent({
               </CardContent>
               <MainStatSelectionCard
                 disabled={disabled}
-                filteredArtIdMap={pool.filteredArtIdMap}
+                filteredArtIdMap={pool}
               />
             </CardThemed>
           </Grid>
@@ -229,8 +202,6 @@ function PanelContent({
             }}
           >
             <ArtifactSetConfig disabled={disabled} />
-            <UseEquipped disabled={disabled} allowListTotal={pool.equipped} />
-            <ExcludeArt disabled={disabled} excludedTotal={pool.excluded} />
             <StatFilterCard disabled={disabled} />
           </Grid>
         </Grid>

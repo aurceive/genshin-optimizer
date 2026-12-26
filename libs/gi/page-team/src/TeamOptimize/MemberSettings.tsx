@@ -57,7 +57,7 @@ export default function MemberSettings({
   const optConfigs = useDataManagerEntries(database.optConfigs)
   const arts = useDataManagerValues(database.arts)
   const inputs = useMemo(
-    () => teamInputSummary(database, teamId).members,
+    () => teamInputSummary(database, teamId),
     [database, teamId, team, teamChars, optConfigs, arts]
   )
   const [selected, setSelected] = useState<string>()
@@ -197,12 +197,6 @@ function MemberSummary({
             </Box>
           ))}
         </Box>
-        <Typography variant="body2">
-          {t('teamOptimizer.member.level')}:{' '}
-          {config.levelLow === config.levelHigh
-            ? config.levelLow
-            : `${config.levelLow}–${config.levelHigh}`}
-        </Typography>
         <Typography variant="body2">
           {t('teamOptimizer.member.multiTargets', {
             count: teamChar.customMultiTargets.length,

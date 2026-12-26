@@ -22,6 +22,10 @@ import type { ArtCharDatabase } from '../ArtCharDatabase'
 import { DataManager } from '../DataManager'
 import type { IGO, ImportResult } from '../exim'
 import type { ICachedArtifact } from './ArtifactDataManager'
+import {
+  type TeamArtifactFilters,
+  teamArtifactFiltersSchema,
+} from './OptConfigDataManager'
 import type { ICachedWeapon } from './WeaponDataManager'
 import { defaultInitialWeapon } from './WeaponDataManager'
 
@@ -83,6 +87,8 @@ export type TeamOptimizeSettings = {
   assumedLevel?: number
   /** What the chart shows the objective against. */
   plot?: TeamTargetRef
+  /** See `getArtifactFilters` for what counts without them. */
+  artifactFilters?: TeamArtifactFilters
 }
 
 function validateTargetRef(obj: unknown): TeamTargetRef | undefined {
@@ -97,12 +103,35 @@ function validateTargetRef(obj: unknown): TeamTargetRef | undefined {
   return undefined
 }
 
-function validateTeamOptimize(obj: unknown): TeamOptimizeSettings | undefined {
+function validateArtifactFilters(
+  obj: unknown,
+  database: ArtCharDatabase
+): TeamArtifactFilters | undefined {
+  const result = teamArtifactFiltersSchema.safeParse(obj)
+  if (!result.success) return undefined
+  const { levelLow, levelHigh, excludedLocations, artExclusion, ...rest } =
+    result.data
+  return {
+    ...rest,
+    levelLow: Math.min(levelLow, levelHigh),
+    levelHigh,
+    excludedLocations: [...new Set(excludedLocations)].filter((location) =>
+      database.chars.get(database.chars.LocationToCharacterKey(location))
+    ),
+    artExclusion: [...new Set(artExclusion)].filter((id) =>
+      database.arts.get(id)
+    ),
+  }
+}
+
+function validateTeamOptimize(
+  obj: unknown,
+  database: ArtCharDatabase
+): TeamOptimizeSettings | undefined {
   if (!obj || typeof obj !== 'object') return undefined
-  const { objective, constraints, assumedLevel, plot } = obj as Record<
-    string,
-    unknown
-  >
+  const { objective, constraints, assumedLevel, plot, artifactFilters } =
+    obj as Record<string, unknown>
+  const validFilters = validateArtifactFilters(artifactFilters, database)
   const validObjective = validateTargetRef(objective)
   const validPlot = validateTargetRef(plot)
   return {
@@ -125,6 +154,7 @@ function validateTeamOptimize(obj: unknown): TeamOptimizeSettings | undefined {
       assumedLevel > 0 &&
       assumedLevel <= 20 && { assumedLevel }),
     ...(validPlot && { plot: validPlot }),
+    ...(validFilters && { artifactFilters: validFilters }),
   }
 }
 export type LoadoutExportSetting = {
@@ -290,7 +320,7 @@ export class TeamDataManager extends DataManager<
         : []
     )
 
-    teamOptimize = validateTeamOptimize(teamOptimize)
+    teamOptimize = validateTeamOptimize(teamOptimize, this.database)
 
     return {
       name,
@@ -325,9 +355,22 @@ export class TeamDataManager extends DataManager<
   ): object {
     const team = this.database.teams.get(teamId)
     if (!team) return {}
-    const { loadoutData, ...rest } = team
+    const { loadoutData, teamOptimize, ...rest } = team
+    // the exclusions are of this inventory
+    const { artifactFilters, ...settings } = teamOptimize ?? {}
     return {
       ...rest,
+      ...(teamOptimize && {
+        teamOptimize: {
+          ...settings,
+          ...(artifactFilters && {
+            artifactFilters: {
+              levelLow: artifactFilters.levelLow,
+              levelHigh: artifactFilters.levelHigh,
+            },
+          }),
+        },
+      }),
       loadoutData: loadoutData.map(
         (loadoutData, i) =>
           loadoutData?.teamCharId &&
@@ -365,6 +408,14 @@ export class TeamDataManager extends DataManager<
     }
 
     super.importGOOD(good, result)
+  }
+
+  /** The team optimizer's artifact filters; the members' own do not count. */
+  getArtifactFilters(teamId: string): TeamArtifactFilters {
+    return (
+      this.get(teamId)?.teamOptimize?.artifactFilters ??
+      teamArtifactFiltersSchema.parse({})
+    )
   }
 
   getActiveTeamChar(teamId: string) {

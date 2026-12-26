@@ -86,16 +86,23 @@
     "description": "Finds the artifacts of all members at once, so that team buffs count. It builds from the inventory, not from the equipped builds, and keeps each loadout’s weapon.",
     "input": {
       "emptySlot": "no artifact of some slot passes their filters, so no team can be built.",
-      "shared": "Exclusions of any member apply to the whole team (excluded artifacts: {{artifacts}}, excluded owners: {{characters}}).",
       "statMinimums": "Minimum stats: {{count}}",
       "pool_one": "{{count}} artifact in the search",
       "pool_other": "{{count}} artifacts in the search"
     },
     "assumedLevel": {
       "title": "Assumed artifact level",
-      "tooltip": "The main stat of every artifact counts as at least that of this level; substats do not change. This applies to the whole team instead of the same setting of each character. For artifacts of a low level to be searched, widen the level filters of the members.",
+      "tooltip": "The main stat of every artifact counts as at least that of this level; substats do not change. This applies to the whole team instead of the same setting of each character. For artifacts of a low level to be searched, widen the level filter of the team.",
       "raised": "Raised to Lv. {{level}}: {{artifacts}}",
       "result": "The main stats of the artifacts count as at least Lv. {{level}}"
+    },
+    "filters": {
+      "title": "Artifact filters",
+      "tooltip": "These filters are for the whole team. The level filters, excluded artifacts and allowed characters of the members’ own optimizers do not count here, and these do not count there. The list of characters does not limit what the members themselves wear.",
+      "level": "Artifact level",
+      "excludeTooltip": "The team search does not use these artifacts for any member.",
+      "excludeAdd": "Add artifacts to the team’s exclusion list",
+      "excludeSelect": "Select artifacts to exclude from the team search"
     },
     "constraints": {
       "title": "Team minimums",
@@ -175,7 +182,6 @@
       "any": "any",
       "none": "none",
       "setsOfTotal": "{{allowed}} of {{total}}",
-      "level": "Artifact level",
       "mainStats": "Main stats",
       "multiTargets": "Multi-targets: {{count}}"
     },

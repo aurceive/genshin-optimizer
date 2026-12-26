@@ -118,8 +118,12 @@ it('raises the main stats of the whole team to the assumed level', () => {
   const assignment = leveled.evaluator.initial
   const team = ids.map((id) => assignment[id])
   const full = leveled.evaluator.evaluate(assignment)
-  for (const id of ids)
-    db.optConfigs.set(db.teamChars.get(id)!.optConfigId, { levelLow: 0 })
+  db.teams.set(teamId, {
+    teamOptimize: {
+      constraints: [],
+      artifactFilters: { ...db.teams.getArtifactFilters(teamId), levelLow: 0 },
+    },
+  })
   for (const id of team.flat()) db.arts.set(id, { level: 0 })
 
   const low = create().evaluator.evaluate(assignment)

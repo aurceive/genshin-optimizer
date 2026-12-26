@@ -72,11 +72,10 @@ it('uses the selected saved build without changing the database', () => {
   expect(snapshot()).toEqual(before)
 })
 
-it('enforces member filters, shared exclusions and set settings in check and domains', () => {
-  const { db, ids, create } = teamFixture()
+it('enforces the filters of the team, main stats and set settings in check and domains', () => {
+  const { db, ids, teamId, create } = teamFixture()
   const original = create().initial
   const config0 = db.teamChars.get(ids[0])!.optConfigId
-  const config1 = db.teamChars.get(ids[1])!.optConfigId
   db.chars.set('Iansan', {
     key: 'Iansan',
     level: 90,
@@ -95,9 +94,6 @@ it('enforces member filters, shared exclusions and set settings in check and dom
     lock: true,
   })
   db.optConfigs.set(config0, {
-    artExclusion: [original[ids[1]][0]],
-    useExcludedArts: false,
-    levelLow: 20,
     mainStatKeys: {
       sands: ['eleMas'],
       goblet: ['atk_'],
@@ -105,7 +101,18 @@ it('enforces member filters, shared exclusions and set settings in check and dom
     },
     artSetExclusion: { WanderersTroupe: [4] },
   })
-  db.optConfigs.set(config1, { excludedLocations: ['Mitya', 'Iansan'] })
+  db.teams.set(teamId, {
+    teamOptimize: {
+      constraints: [],
+      artifactFilters: {
+        levelLow: 20,
+        levelHigh: 20,
+        excludedLocations: ['Mitya', 'Iansan'],
+        artExclusion: [original[ids[1]][0]],
+        useExcludedArts: false,
+      },
+    },
+  })
   const evaluator = create()
   const errors = evaluator.check(original).join('; ')
   expect(errors).toContain('mainStat')

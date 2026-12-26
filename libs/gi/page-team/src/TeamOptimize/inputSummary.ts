@@ -2,7 +2,6 @@ import { bulkCatTotal, isIn, objKeyMap } from '@genshin-optimizer/common/util'
 import type {
   ArtifactSlotKey,
   CharacterKey,
-  LocationCharacterKey,
 } from '@genshin-optimizer/gi/consts'
 import {
   allArtifactSlotKeys,
@@ -47,83 +46,100 @@ function searchMembers(database: ArtCharDatabase, teamId: string) {
   })
 }
 
+const teamFilters = (
+  database: ArtCharDatabase,
+  teamId: string,
+  members: ReturnType<typeof searchMembers>
+) =>
+  createTeamArtifactFilters(
+    members.map(({ characterKey }) => characterKey),
+    database.teams.getArtifactFilters(teamId)
+  )
+
 /**
- * What the team search takes from the inventory and the members' settings, and
- * the settings it leaves out.
+ * What the team search takes from the inventory for each member, with the
+ * filters of the team and the member's main stats.
  */
-export function teamInputSummary(database: ArtCharDatabase, teamId: string) {
+export function teamInputSummary(
+  database: ArtCharDatabase,
+  teamId: string
+): MemberInput[] {
   const members = searchMembers(database, teamId)
-  const filters = createTeamArtifactFilters(members)
+  const filters = teamFilters(database, teamId, members)
   const artifacts = database.arts.values
   const assumedLevel =
     database.teams.get(teamId)?.teamOptimize?.assumedLevel ?? 0
-  return {
-    members: members.map(
-      ({ teamCharId, characterKey, config }): MemberInput => {
-        const pool = artifacts.filter(
-          (art) => !filters.violations(art, config).length
-        )
-        const slots = new Set(pool.map(({ slotKey }) => slotKey))
-        return {
-          teamCharId,
-          characterKey,
-          artifacts: pool.length,
-          emptySlots: allArtifactSlotKeys.filter((slot) => !slots.has(slot)),
-          statMinimums: Object.values(config.statFilters)
-            .flat()
-            .filter(({ disabled }) => !disabled).length,
-          belowAssumedLevel: pool.filter(
-            ({ level, rarity }) => level < Math.min(assumedLevel, rarity * 4)
-          ).length,
-        }
-      }
-    ),
-    /** Exclusions of any member apply to the whole team. */
-    excludedArtifacts: filters.excludedArtifacts.size,
-    excludedLocations: [...filters.excludedLocations] as LocationCharacterKey[],
-  }
+  return members.map(({ teamCharId, characterKey, config }) => {
+    const pool = artifacts.filter(
+      (art) => !filters.violations(art, config).length
+    )
+    const slots = new Set(pool.map(({ slotKey }) => slotKey))
+    return {
+      teamCharId,
+      characterKey,
+      artifacts: pool.length,
+      emptySlots: allArtifactSlotKeys.filter((slot) => !slots.has(slot)),
+      statMinimums: Object.values(config.statFilters)
+        .flat()
+        .filter(({ disabled }) => !disabled).length,
+      belowAssumedLevel: pool.filter(
+        ({ level, rarity }) => level < Math.min(assumedLevel, rarity * 4)
+      ).length,
+    }
+  })
 }
 
-/**
- * One member's artifacts in the search, with the counts that the editors of the
- * filters show.
- */
+/** One member's artifacts in the search. */
 export function memberPool(
   database: ArtCharDatabase,
   teamId: string,
   teamCharId: string
-) {
+): Record<string, boolean> {
   const members = searchMembers(database, teamId)
   const member = members.find((m) => m.teamCharId === teamCharId)
-  const filteredArtIdMap: Record<string, boolean> = {}
+  if (!member) return {}
+  const filters = teamFilters(database, teamId, members)
+  return Object.fromEntries(
+    database.arts.values
+      .filter((art) => !filters.violations(art, member.config).length)
+      .map(({ id }) => [id, true])
+  )
+}
+
+/**
+ * The counts that the editors of the team's filters show: of the artifacts that
+ * each filter is about, how many some member may use.
+ */
+export function teamFilterTotals(database: ArtCharDatabase, teamId: string) {
+  const members = searchMembers(database, teamId)
+  const filters = teamFilters(database, teamId, members)
+  const { levelLow, levelHigh, artExclusion } =
+    database.teams.getArtifactFilters(teamId)
+  const listed = new Set(artExclusion)
+  const own = new Set(
+    members.map(({ characterKey }) => charKeyToLocCharKey(characterKey))
+  )
   const totals = bulkCatTotal(
     { level: ['in'], equipped: ['in'], excluded: ['in'] },
     (ctMap) => {
-      if (!member) return
-      const { characterKey, config } = member
-      const filters = createTeamArtifactFilters(members)
-      const own = charKeyToLocCharKey(characterKey)
       for (const art of database.arts.values) {
-        const inPool = !filters.violations(art, config).length
-        if (inPool) filteredArtIdMap[art.id] = true
+        const inPool = members.some(
+          ({ config }) => !filters.violations(art, config).length
+        )
         const count = (key: 'level' | 'equipped' | 'excluded') => {
           ctMap[key]['in'].total++
           if (inPool) ctMap[key]['in'].current++
         }
-        if (art.level >= config.levelLow && art.level <= config.levelHigh)
-          count('level')
-        if (art.location && art.location !== own) count('equipped')
-        if (config.artExclusion.includes(art.id)) count('excluded')
+        if (art.level >= levelLow && art.level <= levelHigh) count('level')
+        if (art.location && !own.has(art.location)) count('equipped')
+        if (listed.has(art.id)) count('excluded')
       }
     }
   )
-  return {
-    filteredArtIdMap,
-    ...objKeyMap(
-      ['level', 'equipped', 'excluded'] as const,
-      (key) => totals[key]['in'] as string
-    ),
-  }
+  return objKeyMap(
+    ['level', 'equipped', 'excluded'] as const,
+    (key) => totals[key]['in'] as string
+  )
 }
 
 /** The sets the single optimizer's set config counts. */
@@ -146,8 +162,7 @@ export function allowedSets(exclusion: ArtSetExclusion, pieces: 2 | 4) {
 }
 
 /**
- * Whether a found team still passes every member's filters, set rules and
- * minimum stats, which may have changed since the search.
+ * Whether a found team still passes the filters, set rules and minimum stats, which may have changed since the search.
  */
 export function assignmentAllowed(
   database: ArtCharDatabase,
@@ -156,7 +171,7 @@ export function assignmentAllowed(
   assumedLevel = 0
 ) {
   const members = searchMembers(database, teamId)
-  const filters = createTeamArtifactFilters(members)
+  const filters = teamFilters(database, teamId, members)
   const allowed = members.every(({ teamCharId, config }) => {
     const arts = (assignment[teamCharId] ?? []).map((id) =>
       database.arts.get(id)
