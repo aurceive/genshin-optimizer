@@ -306,7 +306,13 @@ export default function CustomMultiTargetCard({
         <CardActionArea onClick={onOpen}>
           <CardHeader
             title={
-              <Box display="flex" gap={1} alignItems="center">
+              <Box
+                sx={{
+                  display: 'flex',
+                  gap: 1,
+                  alignItems: 'center',
+                }}
+              >
                 {saved.expression ? (
                   <Chip
                     sx={{ minWidth: '8em' }}
@@ -350,7 +356,13 @@ export default function CustomMultiTargetCard({
         <CardThemed sx={{ overflow: 'visible' }}>
           <CardHeader
             title={
-              <Box display="flex" gap={1} alignItems="center">
+              <Box
+                sx={{
+                  display: 'flex',
+                  gap: 1,
+                  alignItems: 'center',
+                }}
+              >
                 <span>{name}</span>
                 {draft && (
                   <Chip color="warning" label={t('multiTarget.unsaved')} />
@@ -397,7 +409,13 @@ export default function CustomMultiTargetCard({
               minRows={2}
             />
 
-            <Box display="flex" gap={2} flexWrap="wrap">
+            <Box
+              sx={{
+                display: 'flex',
+                gap: 2,
+                flexWrap: 'wrap',
+              }}
+            >
               <Button
                 onClick={save}
                 color={draft ? 'success' : 'info'}
@@ -455,7 +473,12 @@ export default function CustomMultiTargetCard({
               </Button>
             </Box>
             {newName !== undefined && (
-              <Box display="flex" gap={2}>
+              <Box
+                sx={{
+                  display: 'flex',
+                  gap: 2,
+                }}
+              >
                 <TextField
                   autoFocus
                   fullWidth

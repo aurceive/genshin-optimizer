@@ -161,12 +161,15 @@ function PanelContent({
       <CardContent>
         <Grid container spacing={1}>
           <Grid
-            item
-            xs={12}
-            md={4}
-            display="flex"
-            flexDirection="column"
-            gap={1}
+            sx={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 1,
+            }}
+            size={{
+              xs: 12,
+              md: 4,
+            }}
           >
             <WeaponSection loadout={loadout} disabled={disabled} />
             <CustomMultiTargetButton
@@ -175,12 +178,15 @@ function PanelContent({
             <BonusStatsCard />
           </Grid>
           <Grid
-            item
-            xs={12}
-            md={4}
-            display="flex"
-            flexDirection="column"
-            gap={1}
+            sx={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 1,
+            }}
+            size={{
+              xs: 12,
+              md: 4,
+            }}
           >
             <CardThemed bgt="light">
               <CardContent sx={{ display: 'flex', gap: 1 }}>
@@ -212,12 +218,15 @@ function PanelContent({
             </CardThemed>
           </Grid>
           <Grid
-            item
-            xs={12}
-            md={4}
-            display="flex"
-            flexDirection="column"
-            gap={1}
+            sx={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 1,
+            }}
+            size={{
+              xs: 12,
+              md: 4,
+            }}
           >
             <ArtifactSetConfig disabled={disabled} />
             <UseEquipped disabled={disabled} allowListTotal={pool.equipped} />
@@ -258,12 +267,23 @@ function WeaponSection({
         <Box sx={{ width: 100, flexShrink: 0 }}>
           <WeaponCardTile weapon={weapon} ownLocation={location} />
         </Box>
-        <Box display="flex" flexDirection="column" gap={1}>
+        <Box
+          sx={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 1,
+          }}
+        >
           <Typography sx={{ fontWeight: 'bold' }}>
             <WeaponName weaponKey={weapon.key} />
           </Typography>
           {buildType === 'tc' ? (
-            <Typography variant="body2" color="text.secondary">
+            <Typography
+              variant="body2"
+              sx={{
+                color: 'text.secondary',
+              }}
+            >
               {t('teamOptimizer.member.tcWeaponHint')}
             </Typography>
           ) : (
@@ -278,7 +298,12 @@ function WeaponSection({
                 {t('teamOptimizer.member.changeWeapon')}
               </Button>
               {!isBuild && (
-                <Typography variant="caption" color="text.secondary">
+                <Typography
+                  variant="caption"
+                  sx={{
+                    color: 'text.secondary',
+                  }}
+                >
                   {t('teamOptimizer.member.equippedWeaponHint')}
                 </Typography>
               )}
@@ -297,7 +322,11 @@ function WeaponSection({
         }}
       />
       {!!document?.length && (
-        <Box p={1}>
+        <Box
+          sx={{
+            p: 1,
+          }}
+        >
           <DocumentDisplay sections={document} />
         </Box>
       )}

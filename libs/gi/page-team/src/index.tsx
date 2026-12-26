@@ -19,11 +19,11 @@ import {
 } from '@genshin-optimizer/gi/db-ui'
 import { getCharEle } from '@genshin-optimizer/gi/stats'
 import {
-  DataContext,
   type ChartData,
+  DataContext,
+  type dataContextObj,
   FormulaDataWrapper,
   GraphContext,
-  type dataContextObj,
   type GraphContextObj,
   OptTargetWrapper,
   SillyContext,
@@ -68,7 +68,13 @@ export default function PageTeam() {
   if (invalidKey) return <Navigate to="/teams" />
 
   return (
-    <Box display="flex" flexDirection="column" gap={1}>
+    <Box
+      sx={{
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 1,
+      }}
+    >
       <Suspense
         fallback={<Skeleton variant="rectangular" width="100%" height={1000} />}
       >

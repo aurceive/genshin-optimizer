@@ -100,7 +100,9 @@ export function ArtifactCardTile({
               label={
                 <Box
                   component="span"
-                  color={isAssumed ? 'warning.main' : undefined}
+                  sx={{
+                    color: isAssumed ? 'warning.main' : undefined,
+                  }}
                 >
                   {getMainStatDisplayStr(
                     art.mainStatKey,

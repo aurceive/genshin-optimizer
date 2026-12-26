@@ -251,7 +251,14 @@ export default function TargetExpressionEditor({
         setSIA={setSIA}
         addItem={addExpressionItem}
       />
-      <Box display="flex" flexDirection="column" gap={1} pb={'60vh'}>
+      <Box
+        sx={{
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 1,
+          pb: '60vh',
+        }}
+      >
         {expressionDisplays}
       </Box>
       {itemConfigPanel}

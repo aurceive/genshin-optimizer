@@ -418,35 +418,31 @@ export default function TabBuild() {
       const weaponId = database.teams.getLoadoutWeapon(loadoutDatum).id
       if (plotBaseNumNode) {
         const plotData = mergePlot(results.map((x) => x.plotData!))
-        const solverBuilds = Object.values(plotData)
+        const solverBuilds = Array.from(plotData.values())
         const targetNodeinfo = targetNode.info && resolveInfo(targetNode.info)
         const plotBaseNumNodeInfo =
           plotBaseNumNode.info && resolveInfo(plotBaseNumNode.info)
         if (targetNodeinfo?.unit === '%')
           solverBuilds.forEach(
-            (dataEntry) =>
-              dataEntry && (dataEntry.value = dataEntry.value * 100)
+            (dataEntry) => (dataEntry.value = dataEntry.value * 100)
           )
         if (plotBaseNumNodeInfo?.unit === '%')
           solverBuilds.forEach(
-            (dataEntry) =>
-              dataEntry && (dataEntry.plot = (dataEntry.plot ?? 0) * 100)
+            (dataEntry) => (dataEntry.plot = (dataEntry.plot ?? 0) * 100)
           )
         setChartData({
           valueNode: targetNode,
           plotNode: plotBaseNumNode,
-          data: solverBuilds
-            .filter(notEmpty)
-            .map(({ value, plot, artifactIds }) => ({
-              artifactIds: objKeyMap(allArtifactSlotKeys, (slotKey) =>
-                artifactIds.find(
-                  (aId) => database.arts.get(aId)?.slotKey === slotKey
-                )
-              ),
-              weaponId,
-              value,
-              plot,
-            })),
+          data: solverBuilds.map(({ value, plot, artifactIds }) => ({
+            artifactIds: objKeyMap(allArtifactSlotKeys, (slotKey) =>
+              artifactIds.find(
+                (aId) => database.arts.get(aId)?.slotKey === slotKey
+              )
+            ),
+            weaponId,
+            value,
+            plot,
+          })),
         })
       }
       const builds = mergeBuilds(
@@ -558,19 +554,28 @@ export default function TabBuild() {
     builds.length + (graphBuilds ? graphBuilds.length : 0)
 
   return (
-    <Box display="flex" flexDirection="column" gap={1}>
+    <Box
+      sx={{
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 1,
+      }}
+    >
       {noArtifact && <NoArtWarning />}
       {/* Build Generator Editor */}
       <Grid container spacing={1}>
         {/* 1*/}
         <Grid
-          item
-          xs={12}
-          sm={6}
-          lg={3}
-          display="flex"
-          flexDirection="column"
-          gap={1}
+          size={{
+            xs: 12,
+            sm: 6,
+            lg: 3,
+          }}
+          sx={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 1,
+          }}
         >
           <OptCharacterCard characterKey={characterKey} />
           <BonusStatsCard />
@@ -578,13 +583,16 @@ export default function TabBuild() {
         </Grid>
         {/* 2 */}
         <Grid
-          item
-          xs={12}
-          sm={6}
-          lg={4}
-          display="flex"
-          flexDirection="column"
-          gap={1}
+          size={{
+            xs: 12,
+            sm: 6,
+            lg: 4,
+          }}
+          sx={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 1,
+          }}
         >
           {/* Level Filter */}
           <LevelFilter
@@ -604,7 +612,13 @@ export default function TabBuild() {
             </CardContent>
             <Divider />
             <CardContent>
-              <Box display="flex" alignItems="center" gap={1}>
+              <Box
+                sx={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 1,
+                }}
+              >
                 <AssumeFullLevelToggle
                   mainStatAssumptionLevel={mainStatAssumptionLevel}
                   setmainStatAssumptionLevel={(
@@ -664,13 +678,16 @@ export default function TabBuild() {
 
         {/* 3 */}
         <Grid
-          item
-          xs={12}
-          sm={6}
-          lg={5}
-          display="flex"
-          flexDirection="column"
-          gap={1}
+          size={{
+            xs: 12,
+            sm: 6,
+            lg: 5,
+          }}
+          sx={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 1,
+          }}
         >
           <ArtifactSetConfig disabled={generatingBuilds} />
 
@@ -698,7 +715,12 @@ export default function TabBuild() {
           }
         >
           <MenuItem>
-            <Typography variant="caption" color="info.main">
+            <Typography
+              variant="caption"
+              sx={{
+                color: 'info.main',
+              }}
+            >
               {t('buildDropdownDesc')}
             </Typography>
           </MenuItem>
@@ -726,7 +748,12 @@ export default function TabBuild() {
           }
         >
           <MenuItem>
-            <Typography variant="caption" color="info.main">
+            <Typography
+              variant="caption"
+              sx={{
+                color: 'info.main',
+              }}
+            >
               {t('threadDropdownDesc')}
             </Typography>
           </MenuItem>
@@ -819,7 +846,14 @@ export default function TabBuild() {
       {optimizationTarget && (
         <CardThemed bgt="light">
           <CardContent>
-            <Box display="flex" alignItems="center" gap={1} mb={1}>
+            <Box
+              sx={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 1,
+                mb: 1,
+              }}
+            >
               <Typography sx={{ flexGrow: 1 }}>
                 {builds ? (
                   <span>
@@ -862,15 +896,25 @@ export default function TabBuild() {
                 {t('clearBuildsBtn')}
               </Button>
             </Box>
-            <Grid container display="flex" spacing={1}>
-              <Grid item>
+            <Grid
+              container
+              spacing={1}
+              sx={{
+                display: 'flex',
+              }}
+            >
+              <Grid>
                 <HitModeToggle size="small" />
               </Grid>
-              <Grid item>
+              <Grid>
                 <ReactionToggle size="small" />
               </Grid>
-              <Grid item flexGrow={1} />
-              <Grid item>
+              <Grid
+                sx={{
+                  flexGrow: 1,
+                }}
+              />
+              <Grid>
                 <CompareBtn />
               </Grid>
             </Grid>

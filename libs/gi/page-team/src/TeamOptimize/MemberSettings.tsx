@@ -64,10 +64,16 @@ export default function MemberSettings({
   const loadouts = team?.loadoutData ?? []
   const open = loadouts.find((loadout) => loadout?.teamCharId === selected)
   return (
-    <Box display="flex" flexDirection="column" gap={1}>
+    <Box
+      sx={{
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 1,
+      }}
+    >
       <Grid container columns={{ xs: 1, sm: 2, lg: 4 }} spacing={1}>
         {loadouts.map((loadout, index) => (
-          <Grid item xs={1} key={loadout?.teamCharId ?? index}>
+          <Grid key={loadout?.teamCharId ?? index} size={1}>
             {loadout && (
               <MemberSummary
                 teamId={teamId}
@@ -157,9 +163,22 @@ function MemberSummary({
             <SetSummary {...allowedSets(config.artSetExclusion, pieces)} />
           </Typography>
         ))}
-        <Box display="flex" gap={1.5} flexWrap="wrap">
+        <Box
+          sx={{
+            display: 'flex',
+            gap: 1.5,
+            flexWrap: 'wrap',
+          }}
+        >
           {(['sands', 'goblet', 'circlet'] as const).map((slotKey) => (
-            <Box display="flex" alignItems="center" gap={0.25} key={slotKey}>
+            <Box
+              key={slotKey}
+              sx={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 0.25,
+              }}
+            >
               <SlotIcon slotKey={slotKey} iconProps={{ fontSize: 'small' }} />:
               {config.mainStatKeys[slotKey].length ===
               artSlotMainKeys[slotKey].length ? (
@@ -196,11 +215,21 @@ function MemberSummary({
             })}
           </Typography>
         )}
-        <Typography variant="body2" color="text.secondary">
+        <Typography
+          variant="body2"
+          sx={{
+            color: 'text.secondary',
+          }}
+        >
           {t('teamOptimizer.input.pool', { count: input?.artifacts ?? 0 })}
         </Typography>
         {!!assumedLevel && (
-          <Typography variant="body2" color="text.secondary">
+          <Typography
+            variant="body2"
+            sx={{
+              color: 'text.secondary',
+            }}
+          >
             {t('teamOptimizer.assumedLevel.raised', {
               level: assumedLevel,
               artifacts: input?.belowAssumedLevel ?? 0,

@@ -24,7 +24,7 @@ import type {
   PandoStatFilterTag,
 } from '@genshin-optimizer/gi/db'
 import type { Calculator, Tag } from '@genshin-optimizer/gi/formula'
-import { Read } from '@genshin-optimizer/gi/formula'
+import { Read, tagToStat } from '@genshin-optimizer/gi/formula'
 import type { NumTagFree } from '@genshin-optimizer/pando/engine'
 import {
   constant,
@@ -34,7 +34,7 @@ import {
   read,
   sum,
 } from '@genshin-optimizer/pando/engine'
-import { rainbowFilter } from './filters'
+import { rainbowFilter } from './filters.js'
 
 const EPSILON = 1e-7
 const artSetKeys = new Set<string>(allArtifactSetKeys)
@@ -115,8 +115,9 @@ function buildDetachedSolverBase({
     if (tag['src'] !== '0') return undefined
     if (tag['et'] !== 'own') return undefined
 
+    // Candidate keys are StatKeys (`geo_dmg_`), so keep `ele` for dmg_/res_
     if (tag['sheet'] === 'dyn' && tag['qt'] === 'premod')
-      return { q: tag['q']! }
+      return { q: tagToStat(tag) }
 
     if (tag['q'] === 'count' && artSetKeys.has(tag['sheet'] as string))
       return { q: tag['sheet']! }
@@ -186,6 +187,8 @@ function solverConfigFromBase(
     numWorkers,
     topN: numOfBuilds,
     setProgress,
+    createWorker: () =>
+      new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' }),
   }
 }
 
@@ -244,4 +247,4 @@ function weaponCandidate(weapon: ICachedWeapon): Candidate<string> {
   } as Candidate<string>
 }
 
-export { rainbowFilter } from './filters'
+export { rainbowFilter } from './filters.js'

@@ -129,7 +129,12 @@ export default function SearchSection({
           }
         >
           <MenuItem>
-            <Typography variant="caption" color="info.main">
+            <Typography
+              variant="caption"
+              sx={{
+                color: 'info.main',
+              }}
+            >
               {t('threadDropdownDesc')}
             </Typography>
           </MenuItem>
@@ -223,7 +228,13 @@ export default function SearchSection({
       {(running || progress) && (
         <ProgressCard run={live} progress={progress}>
           {!running && !!saved.length && (
-            <Box display="flex" gap={1} alignItems="center">
+            <Box
+              sx={{
+                display: 'flex',
+                gap: 1,
+                alignItems: 'center',
+              }}
+            >
               <TextField
                 select
                 fullWidth
@@ -366,7 +377,12 @@ function ProgressCard({
           )}
         </Typography>
         {running && curve && (
-          <Typography variant="body2" color="text.secondary">
+          <Typography
+            variant="body2"
+            sx={{
+              color: 'text.secondary',
+            }}
+          >
             {t('teamOptimizer.curve.progress', {
               done: curve.done,
               total: curve.total,
@@ -379,7 +395,12 @@ function ProgressCard({
           </Typography>
         )}
         {limit !== undefined && (
-          <Typography variant="body2" color="text.secondary">
+          <Typography
+            variant="body2"
+            sx={{
+              color: 'text.secondary',
+            }}
+          >
             {t('teamOptimizer.limit', { value: formatValue(limit) })}
             {best !== undefined &&
               best > 0 &&
