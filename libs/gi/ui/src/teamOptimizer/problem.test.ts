@@ -5,10 +5,12 @@ import type {
   CustomTarget,
   ExpressionUnit,
 } from '@genshin-optimizer/gi/db'
+import { validateCustomMultiTarget } from '@genshin-optimizer/gi/db'
 import type { TeamProblem } from '@genshin-optimizer/gi/team-solver'
 import { optimize, precompute } from '@genshin-optimizer/gi/wr'
 import { evaluateCurrentTeamTarget } from './currentTarget'
 import { createTeamEvaluator, type TeamAssignment } from './evaluator'
+import { evaluateTeamExpression, parseTeamExpression } from './expression'
 import { hostedWorker, teamFixture } from './fixture.test-util'
 import { createTeamProblem, TeamTargetValueError } from './problem'
 import { searchTeam, type TeamSearchProgress } from './searchTeam'
@@ -261,7 +263,7 @@ it('finds a team for an empty target, which is always 0', async () => {
   expect((await search(1)).best).toBeUndefined()
 })
 
-it('meets an energy recharge goal given as a minimum or as a soft factor', async () => {
+it('takes an energy recharge goal as a minimum, a steep factor or a price', async () => {
   const { db, ids, teamId } = teamFixture()
   addArtifacts(db, 6)
   const [id] = ids
@@ -308,6 +310,19 @@ it('meets an energy recharge goal given as a minimum or as a soft factor', async
       },
     ],
   })
+  const priced = validateCustomMultiTarget({
+    name: 'priced',
+    expression: [
+      { type: 'enclosing', part: 'head', operation: 'soft_goal' },
+      { type: 'target', target: er },
+      { type: 'enclosing', part: 'comma' },
+      { type: 'constant', value: goal },
+      tail,
+    ],
+  })!
+  db.teamChars.set(id, ({ customMultiTargets }) => ({
+    customMultiTargets: [...customMultiTargets, priced],
+  }))
   const { evaluate } = createTeamEvaluator(
     db,
     teamId,
@@ -330,6 +345,7 @@ it('meets an energy recharge goal given as a minimum or as a soft factor', async
   const free = await search('[Mitya: dmg]')
   expect(free.er).toBeLessThan(goal)
   const soft = await search('[Mitya: dmg] * [Mitya: soft]')
+  const best = await search('[Mitya: dmg] * [Mitya: priced]')
   db.optConfigs.set(db.teamChars.get(id)!.optConfigId, {
     statFilters: {
       [JSON.stringify(er.path)]: [{ value: goal * 100, disabled: false }],
@@ -340,4 +356,13 @@ it('meets an energy recharge goal given as a minimum or as a soft factor', async
   // no team that reaches the goal does more damage
   expect(soft.er).toBeGreaterThanOrEqual(goal)
   expect(hard.dmg).toBeGreaterThanOrEqual(soft.dmg * (1 - 1e-9))
+  // with a price on both sides neither ignoring the goal nor holding it is better
+  const score = ({ dmg, er }: typeof best) =>
+    dmg *
+    evaluateTeamExpression(
+      parseTeamExpression(`soft_goal(${er}, ${goal})`),
+      () => Number.NaN
+    )
+  for (const other of [free, hard])
+    expect(score(best)).toBeGreaterThanOrEqual(score(other) * (1 - 1e-9))
 })

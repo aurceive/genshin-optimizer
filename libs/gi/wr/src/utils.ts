@@ -138,6 +138,31 @@ export function frac(x: Num, c: Num): ComputeNode
 export function frac(x: Num, c: Num): ComputeNode {
   return { operation: 'sum_frac', operands: intoOps([x, c]) }
 }
+/**
+ * A factor for a stat with a goal: 1 at the goal, where losing 1% of the stat
+ * costs 1%. Under the goal it falls ever faster, the more so the greater `below`
+ * is, down to 0. Over it, it grows ever slower, up to `1 + 1 / above`.
+ */
+export function softGoal(
+  x: Num,
+  goal: Num,
+  below: Num = 1,
+  above: Num = 4
+): NumNode {
+  const ratio = prod(x, frac(1, sum(-1, goal)))
+  const lost = max(sum(min(ratio, 1), -1), prod(-1, frac(1, below)))
+  const gained = sum(max(ratio, 1), -1)
+  return sum(1, bend(lost, below), bend(gained, above))
+}
+/** x / (1 + a * x), with `x` read only once if `a` is a number */
+function bend(x: NumNode, a: Num): NumNode {
+  const value =
+    typeof a === 'number' ? a : a.operation === 'const' ? a.value : undefined
+  if (value === 0) return x
+  return value === undefined
+    ? prod(x, frac(1, prod(a, x)))
+    : prod(1 / value, frac(x, 1 / value))
+}
 export function res(base: Opt): ComputeNode<OptNode, OptNode>
 export function res(base: Num): ComputeNode
 export function res(base: Num): ComputeNode {

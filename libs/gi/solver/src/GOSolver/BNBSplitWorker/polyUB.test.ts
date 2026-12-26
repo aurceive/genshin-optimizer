@@ -10,6 +10,7 @@ import {
   precompute,
   prod,
   res,
+  softGoal,
   sum,
   threshold,
 } from '@genshin-optimizer/gi/wr'
@@ -337,6 +338,12 @@ describe('polyUB', () => {
     // expanded, and its linear program had 2^64 rows
     test.each([3, 8, 64])('bounds a soft goal of degree %i', (n) => {
       doTest(...optimize([goal(n), prod(atk, dmg_, goal(n))], {}))
+    })
+    test('bounds a goal with a price on both sides', () => {
+      for (const goal of [1.2, 1.7, 3])
+        doTest(
+          ...optimize([softGoal(er, goal), prod(atk, softGoal(er, goal))], {})
+        )
     })
     test('bounds a power from below', () => {
       doTest(...optimize([prod(-1, power(er, 5)), res(power(er, 5))], {}))
