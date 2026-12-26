@@ -13,6 +13,8 @@ on:
 
 jobs:
   set-env:
+    # Somnia is only deployed from the upstream repo.
+    if: ${{ github.repository == 'frzyc/genshin-optimizer' }}
     runs-on: ubuntu-latest
     outputs:
       env: ${{ steps.set_env.outputs.env }}
