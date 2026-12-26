@@ -107,7 +107,7 @@ function ImportCard({
           helperText={
             result === 'invalid' && t('teamOptimizer.rotation.invalid')
           }
-          inputProps={{ spellCheck: false }}
+          slotProps={{ htmlInput: { spellCheck: false } }}
         />
         <Button
           component="label"
@@ -159,7 +159,7 @@ function ImportCard({
             </Typography>
           </>
         )}
-        <Box display="flex" justifyContent="flex-end" gap={1}>
+        <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 1 }}>
           <Button color="secondary" onClick={onClose}>
             {t('teamOptimizer.rotation.cancel')}
           </Button>

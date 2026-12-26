@@ -145,9 +145,7 @@ export default function TeamTargetsCard({
             {rotations.map((rotation) => (
               <Box
                 key={rotation.name}
-                display="flex"
-                gap={1}
-                alignItems="center"
+                sx={{ display: 'flex', gap: 1, alignItems: 'center' }}
               >
                 <Typography sx={{ flexGrow: 1, overflowWrap: 'anywhere' }}>
                   {rotation.name}
