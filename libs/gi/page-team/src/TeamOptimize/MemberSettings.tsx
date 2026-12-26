@@ -96,15 +96,23 @@ export default function MemberSettings({
         ))}
       </Grid>
       {open && (
-        <MemberPanel
-          key={open.teamCharId}
-          teamId={teamId}
-          loadout={open}
-          loadouts={loadouts.filter(notEmpty)}
-          disabled={disabled}
-          onSelect={setSelected}
-          onClose={() => setSelected(undefined)}
-        />
+        // What the panel loads on its first opening must not replace the whole
+        // page.
+        <Suspense
+          fallback={
+            <Skeleton variant="rectangular" width="100%" height={600} />
+          }
+        >
+          <MemberPanel
+            key={open.teamCharId}
+            teamId={teamId}
+            loadout={open}
+            loadouts={loadouts.filter(notEmpty)}
+            disabled={disabled}
+            onSelect={setSelected}
+            onClose={() => setSelected(undefined)}
+          />
+        </Suspense>
       )}
     </Box>
   )
