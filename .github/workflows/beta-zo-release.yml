@@ -12,6 +12,8 @@ concurrency:
 
 jobs:
   call-build-frontend:
+    # Not published in forks: all betas and the main site together exceed the 1 GB limit of GitHub Pages.
+    if: ${{ github.repository == 'frzyc/genshin-optimizer' }}
     uses: ./.github/workflows/build-frontend.yml
     with:
       frontend_name: 'zzz-frontend'

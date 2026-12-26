@@ -21,10 +21,13 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    # PR builds are not deployed: the artifact is controlled by the PR author, and this job can write to
+    # the repo. Previews also would not fit into the 1 GB limit of GitHub Pages next to the main site.
+    if: ${{ github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'pull_request' }}
     permissions:
       actions: read
-      contents: read
+      # `PR_REPO` is this repo and there is no deploy key, so `GITHUB_TOKEN` pushes to `gh-pages`.
+      contents: write
       deployments: write
       pull-requests: write
     steps:

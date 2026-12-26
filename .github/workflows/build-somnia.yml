@@ -45,6 +45,8 @@ on:
 
 jobs:
   build:
+    # Somnia is only deployed from the upstream repo.
+    if: ${{ github.repository == 'frzyc/genshin-optimizer' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     name: 'call-build / build'
