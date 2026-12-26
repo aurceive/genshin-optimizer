@@ -106,7 +106,7 @@ export function CustomMultiTargetModal({
   const customMultiTargetDisplays = useMemo(
     () =>
       customMultiTargets.map((ctar) => (
-        <Grid item key={ctar.id} xs={1}>
+        <Grid key={ctar.id} size={1}>
           <CustomMultiTargetCard
             customMultiTarget={ctar}
             targetId={ctar.id}
@@ -146,7 +146,13 @@ export function CustomMultiTargetModal({
           <CardThemed>
             <CardHeader
               title={
-                <Box display="flex" gap={1} alignItems="center">
+                <Box
+                  sx={{
+                    display: 'flex',
+                    gap: 1,
+                    alignItems: 'center',
+                  }}
+                >
                   <DashboardCustomizeIcon />
                   <Typography variant="h6">{t('multiTarget.title')}</Typography>
                   <InfoTooltip
@@ -193,7 +199,7 @@ export function CustomMultiTargetModal({
             >
               <Box>
                 <Grid container columns={{ xs: 1, md: 2 }} spacing={2}>
-                  <Grid item xs={1}>
+                  <Grid size={1}>
                     <Button
                       fullWidth
                       onClick={addNewCustomMultiTarget}
@@ -202,7 +208,7 @@ export function CustomMultiTargetModal({
                       {t('multiTarget.addNewMTarget')}
                     </Button>
                   </Grid>
-                  <Grid item xs={1}>
+                  <Grid size={1}>
                     <CustomMultiTargetImportBtn
                       setCustomMultiTarget={addCustomMultiTarget}
                       btnProps={{ fullWidth: true }}

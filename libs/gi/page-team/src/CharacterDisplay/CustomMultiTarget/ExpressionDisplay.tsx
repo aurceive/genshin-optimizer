@@ -7,8 +7,8 @@ import type {
   ItemRelations,
 } from '@genshin-optimizer/gi/db'
 import {
-  OperationSpecs,
   isEnclosing,
+  OperationSpecs,
   unitPartFinder,
 } from '@genshin-optimizer/gi/db'
 import { DataContext, resolveInfo } from '@genshin-optimizer/gi/ui'
@@ -252,7 +252,12 @@ export default function ExpressionDisplay({
   }
 
   return (
-    <Box display="flex" gap={1}>
+    <Box
+      sx={{
+        display: 'flex',
+        gap: 1,
+      }}
+    >
       <SolidToggleButtonGroup
         sx={{ flexWrap: 'wrap', alignItems: 'flex-start' }}
         value={sirpaList}

@@ -70,7 +70,14 @@ export default function CurveCard({
   return (
     <CardThemed bgt="light">
       <CardContent>
-        <Box display="flex" gap={1} alignItems="center" flexWrap="wrap">
+        <Box
+          sx={{
+            display: 'flex',
+            gap: 1,
+            alignItems: 'center',
+            flexWrap: 'wrap',
+          }}
+        >
           <Typography>{t('teamOptimizer.curve.title')}</Typography>
           <TeamTargetSelector
             teamId={teamId}
@@ -92,7 +99,11 @@ export default function CurveCard({
           <InfoTooltip
             title={<Typography>{t('teamOptimizer.curve.tooltip')}</Typography>}
           />
-          <Box flexGrow={1} />
+          <Box
+            sx={{
+              flexGrow: 1,
+            }}
+          />
           {!!curve?.points.length && (
             <Button
               color="info"
@@ -156,12 +167,23 @@ function CurveNotes({
     notes.push(t('teamOptimizer.curve.single'))
   return (
     <>
-      <Typography variant="body2" color="text.secondary">
+      <Typography
+        variant="body2"
+        sx={{
+          color: 'text.secondary',
+        }}
+      >
         {t('teamOptimizer.curve.hint')}
       </Typography>
       {notes.map((note, i) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: plain texts
-        <Typography key={i} variant="body2" color="warning.main">
+        <Typography
+          // biome-ignore lint/suspicious/noArrayIndexKey: plain texts
+          key={i}
+          variant="body2"
+          sx={{
+            color: 'warning.main',
+          }}
+        >
           {note}
         </Typography>
       ))}
@@ -305,10 +327,22 @@ function CurveChartBase({
           )}
         </ComposedChart>
       </ResponsiveContainer>
-      <Typography variant="body2" textAlign="right">
+      <Typography
+        variant="body2"
+        sx={{
+          textAlign: 'right',
+        }}
+      >
         {names.x}
       </Typography>
-      <Box display="flex" justifyContent="center" gap={2} flexWrap="wrap">
+      <Box
+        sx={{
+          display: 'flex',
+          justifyContent: 'center',
+          gap: 2,
+          flexWrap: 'wrap',
+        }}
+      >
         <LegendItem
           icon={<circle cx={7} cy={7} r={5} fill={CURVE_COLOR} />}
           text={t('teamOptimizer.curve.best')}
@@ -347,7 +381,13 @@ const CURRENT_COLOR = '#46a046'
 
 function LegendItem({ icon, text }: { icon: ReactNode; text: string }) {
   return (
-    <Box display="flex" gap={0.5} alignItems="center">
+    <Box
+      sx={{
+        display: 'flex',
+        gap: 0.5,
+        alignItems: 'center',
+      }}
+    >
       <svg width={14} height={14} aria-hidden>
         {icon}
       </svg>

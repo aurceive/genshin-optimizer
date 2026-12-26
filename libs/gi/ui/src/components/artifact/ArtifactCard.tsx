@@ -27,11 +27,7 @@ import {
   allSubstatKeys,
 } from '@genshin-optimizer/gi/consts'
 import type { ICachedArtifact, ICachedSubstat } from '@genshin-optimizer/gi/db'
-import {
-  useArtifact,
-  useDatabase,
-  useDBMeta,
-} from '@genshin-optimizer/gi/db-ui'
+import { useArtifact, useDatabase } from '@genshin-optimizer/gi/db-ui'
 import { SlotIcon, StatIcon } from '@genshin-optimizer/gi/svgicons'
 import {
   artDisplayValue,
@@ -52,10 +48,6 @@ import {
   CardHeader,
   Chip,
   IconButton,
-  List,
-  ListItem,
-  ListItemIcon,
-  ListItemText,
   Skeleton,
   SvgIcon,
   Typography,
@@ -64,12 +56,8 @@ import type { ReactNode } from 'react'
 import { Suspense, useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { CloseIcon, ExcludeIcon } from '../../consts'
-import {
-  CharacterName,
-  CharIconSide,
-  LocationAutocomplete,
-  LocationName,
-} from '../character'
+import { BuildUsageList } from '../build/BuildUsageList'
+import { LocationAutocomplete, LocationName } from '../character'
 import { PercentBadge } from '../PercentBadge'
 import { ArtifactSetTooltipContent } from './ArtifactSetTooltip'
 import {
@@ -181,19 +169,15 @@ export function ArtifactCardObj({
   )
   const database = useDatabase()
   const buildEntries = useDataManagerEntries(database.builds)
-  const builds: {
-    buildName: string
-    charKey: CharacterKey
-  }[] = useMemo(() => {
-    return buildEntries
-      .filter(
-        ([, { artifactIds }]) => artifactIds[artifact.slotKey] === artifact.id
-      )
-      .map(([, { name, characterKey }]) => ({
-        charKey: characterKey,
-        buildName: name,
-      }))
-  }, [buildEntries, artifact.slotKey, artifact.id])
+  const builds = useMemo(
+    () =>
+      buildEntries
+        .filter(
+          ([, { artifactIds }]) => artifactIds[artifact.slotKey] === artifact.id
+        )
+        .map(([, build]) => build),
+    [buildEntries, artifact.slotKey, artifact.id]
+  )
   const artifactValid = maxEfficiency !== 0
   const slotName = <ArtifactSetSlotName setKey={setKey} slotKey={slotKey} />
   const slotDesc = <ArtifactSetSlotDesc setKey={setKey} slotKey={slotKey} />
@@ -285,9 +269,13 @@ export function ArtifactCardObj({
                 {!slotDescTooltip ? <Skeleton width={10} /> : slotDescTooltip}
               </Box>
               <Typography
-                color="text.secondary"
                 variant="body2"
-                sx={{ display: 'flex', gap: 0.5, alignItems: 'center' }}
+                sx={{
+                  color: 'text.secondary',
+                  display: 'flex',
+                  gap: 0.5,
+                  alignItems: 'center',
+                }}
               >
                 <SlotIcon
                   iconProps={{ fontSize: 'inherit' }}
@@ -413,10 +401,14 @@ export function ArtifactCardObj({
                 )}
               </Typography>
             )}
-            <Box flexGrow={1} />
-            <Typography
-              color="success.main"
+            <Box
               sx={{
+                flexGrow: 1,
+              }}
+            />
+            <Typography
+              sx={{
+                color: 'success.main',
                 display: 'flex',
                 gap: 1,
                 alignItems: 'center',
@@ -466,11 +458,13 @@ export function ArtifactCardObj({
               ))}
           </Box>
           <Box
-            display="flex"
-            gap={1}
-            alignItems="stretch"
-            height="100%"
-            sx={{ '& .MuiButton-root': { minWidth: 0, height: '100%' } }}
+            sx={{
+              display: 'flex',
+              gap: 1,
+              alignItems: 'stretch',
+              height: '100%',
+              '& .MuiButton-root': { minWidth: 0, height: '100%' },
+            }}
           >
             {!!onEdit && (
               <BootstrapTooltip
@@ -537,10 +531,12 @@ function SubstatDisplay({
     () =>
       stat?.rolls && (
         <Box
-          display="flex"
-          gap={0.25}
-          height="1.3em"
-          sx={{ opacity: inFilter ? 1 : 0.3 }}
+          sx={{
+            display: 'flex',
+            gap: 0.25,
+            height: '1.3em',
+            opacity: inFilter ? 1 : 0.3,
+          }}
         >
           {sortedSubstatRolls(stat.rolls, stat.initialValue !== undefined).map(
             (v, i) => (
@@ -565,18 +561,24 @@ function SubstatDisplay({
     rollColor: string
   ) => {
     if (hideValue) return undefined
-    if (numRolls && isActiveStat) return `${rollColor}.main`
+    if (numRolls && isActiveStat) return rollColor
     if (!isActiveStat) return 'secondary'
-    return 'error.main'
+    return 'error'
   }
   const statLabelSuffix = hideValue && stat.key.endsWith('_') ? '%' : ''
   return (
-    <Box display="flex" gap={1} alignContent="center">
+    <Box
+      sx={{
+        display: 'flex',
+        gap: 1,
+        alignContent: 'center',
+      }}
+    >
       <Typography
         sx={{ flexGrow: 1 }}
         color={
           hideValue
-            ? 'roll1.main'
+            ? 'roll1'
             : getSubstatColor(numRolls, isActiveStat, rollColor)
         }
         component="span"
@@ -611,12 +613,8 @@ function ArtifactBuildUsageModal({
   show: boolean
   onHide: () => void
   usageText: string
-  builds: {
-    buildName: string
-    charKey: CharacterKey
-  }[]
+  builds: { characterKey: CharacterKey; name: string }[]
 }) {
-  const { gender } = useDBMeta()
   return (
     <ModalWrapper open={show} onClose={onHide}>
       <CardThemed>
@@ -624,9 +622,11 @@ function ArtifactBuildUsageModal({
           title={
             <Typography
               variant="h6"
-              flexGrow={1}
-              display="flex"
-              alignItems="center"
+              sx={{
+                flexGrow: 1,
+                display: 'flex',
+                alignItems: 'center',
+              }}
             >
               {usageText}
             </Typography>
@@ -637,28 +637,7 @@ function ArtifactBuildUsageModal({
             </IconButton>
           }
         />
-        <List>
-          {builds.map((build, index) => (
-            <ListItem key={index}>
-              <ListItemIcon>
-                <CharIconSide characterKey={build.charKey} />
-              </ListItemIcon>
-              <ListItemText
-                disableTypography={true}
-                sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}
-                primary={
-                  <>
-                    <CharacterName
-                      characterKey={build.charKey}
-                      gender={gender}
-                    />
-                    {`: ${build.buildName}`}
-                  </>
-                }
-              />
-            </ListItem>
-          ))}
-        </List>
+        <BuildUsageList builds={builds} />
       </CardThemed>
     </ModalWrapper>
   )

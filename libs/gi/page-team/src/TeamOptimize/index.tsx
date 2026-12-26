@@ -49,9 +49,28 @@ function TeamOptimizePage({ teamId }: { teamId: string }) {
   )
 
   return (
-    <Box display="flex" flexDirection="column" gap={1} p={1}>
-      <Box display="flex" gap={1} alignItems="flex-start">
-        <Typography variant="body2" color="text.secondary" flexGrow={1}>
+    <Box
+      sx={{
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 1,
+        p: 1,
+      }}
+    >
+      <Box
+        sx={{
+          display: 'flex',
+          gap: 1,
+          alignItems: 'flex-start',
+        }}
+      >
+        <Typography
+          variant="body2"
+          sx={{
+            color: 'text.secondary',
+            flexGrow: 1,
+          }}
+        >
           {t('teamOptimizer.description')}
         </Typography>
         <ExportProblemMenu
@@ -64,10 +83,11 @@ function TeamOptimizePage({ teamId }: { teamId: string }) {
       <MemberSettings teamId={teamId} disabled={running} />
       <Grid container spacing={1}>
         <Grid
-          item
-          xs={12}
-          md={6}
           sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}
+          size={{
+            xs: 12,
+            md: 6,
+          }}
         >
           <AssumedLevelCard
             settings={settings}
@@ -81,7 +101,12 @@ function TeamOptimizePage({ teamId }: { teamId: string }) {
             disabled={running}
           />
         </Grid>
-        <Grid item xs={12} md={6}>
+        <Grid
+          size={{
+            xs: 12,
+            md: 6,
+          }}
+        >
           <TeamTargetsCard teamId={teamId} disabled={running} />
         </Grid>
       </Grid>

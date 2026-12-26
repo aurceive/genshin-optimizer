@@ -176,7 +176,14 @@ function ResultCard({ teamId, best, config, proven, fromCurve }: ResultProps) {
   return (
     <CardThemed bgt="light">
       <CardContent sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-        <Box display="flex" gap={1} alignItems="center" flexWrap="wrap">
+        <Box
+          sx={{
+            display: 'flex',
+            gap: 1,
+            alignItems: 'center',
+            flexWrap: 'wrap',
+          }}
+        >
           <Typography variant="h6">
             {fromCurve
               ? t('teamOptimizer.curve.team')
@@ -191,7 +198,11 @@ function ResultCard({ teamId, best, config, proven, fromCurve }: ResultProps) {
                 ? t('teamOptimizer.result.proven')
                 : t('teamOptimizer.result.notProven')}
           </SqBadge>
-          <Box flexGrow={1} />
+          <Box
+            sx={{
+              flexGrow: 1,
+            }}
+          />
           {fromCurve && (
             <Button color="secondary" onClick={fromCurve.onClose}>
               {t('teamOptimizer.curve.back')}
@@ -214,7 +225,14 @@ function ResultCard({ teamId, best, config, proven, fromCurve }: ResultProps) {
             {t('teamOptimizer.result.equip')}
           </Button>
         </Box>
-        <Box display="flex" gap={1} alignItems="baseline" flexWrap="wrap">
+        <Box
+          sx={{
+            display: 'flex',
+            gap: 1,
+            alignItems: 'baseline',
+            flexWrap: 'wrap',
+          }}
+        >
           <Typography>{label(config.objective)}</Typography>
           <Typography variant="h5">
             <strong>{formatValue(found.objective)}</strong>
@@ -226,7 +244,11 @@ function ResultCard({ teamId, best, config, proven, fromCurve }: ResultProps) {
             </SqBadge>
           )}
           {current !== undefined && (
-            <Typography color="text.secondary">
+            <Typography
+              sx={{
+                color: 'text.secondary',
+              }}
+            >
               {t('teamOptimizer.result.current', {
                 value: formatValue(current),
               })}
@@ -247,7 +269,12 @@ function ResultCard({ teamId, best, config, proven, fromCurve }: ResultProps) {
           </Typography>
         )}
         {!!config.assumedLevel && (
-          <Typography variant="body2" color="warning.main">
+          <Typography
+            variant="body2"
+            sx={{
+              color: 'warning.main',
+            }}
+          >
             {t('teamOptimizer.assumedLevel.result', {
               level: config.assumedLevel,
             })}
@@ -277,7 +304,7 @@ function ResultCard({ teamId, best, config, proven, fromCurve }: ResultProps) {
               (loadout) =>
                 loadout &&
                 best.assignment[loadout.teamCharId] && (
-                  <Grid item xs={1} key={loadout.teamCharId}>
+                  <Grid key={loadout.teamCharId} size={1}>
                     <MemberResult
                       teamId={teamId}
                       loadout={loadout}
@@ -371,21 +398,33 @@ function MemberResult({
   return (
     <CardThemed sx={{ height: '100%' }}>
       <CardContent sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-        <Box display="flex" gap={1} alignItems="baseline" flexWrap="wrap">
+        <Box
+          sx={{
+            display: 'flex',
+            gap: 1,
+            alignItems: 'baseline',
+            flexWrap: 'wrap',
+          }}
+        >
           <Typography sx={{ fontWeight: 'bold' }}>
             <CharacterName characterKey={characterKey} gender={gender} />
           </Typography>
-          <Typography variant="body2" color="text.secondary">
+          <Typography
+            variant="body2"
+            sx={{
+              color: 'text.secondary',
+            }}
+          >
             {t('teamOptimizer.result.changed', { count: added })}
           </Typography>
         </Box>
         {/* the weapon and then the artifacts, in two rows of three */}
         <Grid container columns={3} spacing={0.5}>
-          <Grid item xs={1}>
+          <Grid size={1}>
             <WeaponCardTile weapon={weapon} ownLocation={ownLocation} />
           </Grid>
           {allArtifactSlotKeys.map((slot, i) => (
-            <Grid item xs={1} key={slot}>
+            <Grid key={slot} size={1}>
               <ArtifactCardTile
                 artifactId={ids[i]}
                 slotKey={slot}
@@ -396,7 +435,13 @@ function MemberResult({
             </Grid>
           ))}
         </Grid>
-        <Box display="flex" flexDirection="column" gap={0.5}>
+        <Box
+          sx={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 0.5,
+          }}
+        >
           <ArtifactSetBadges artifacts={artifacts} />
         </Box>
       </CardContent>
@@ -509,7 +554,13 @@ function ConfirmDialog({
         <Divider />
         <CardContent sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
           {children}
-          <Box display="flex" justifyContent="flex-end" gap={1}>
+          <Box
+            sx={{
+              display: 'flex',
+              justifyContent: 'flex-end',
+              gap: 1,
+            }}
+          >
             <Button color="secondary" onClick={onClose}>
               {t('teamOptimizer.result.cancel')}
             </Button>
@@ -594,7 +645,13 @@ function EquipDialog({
         {t('teamOptimizer.result.equipDescription', { count: changed })}
       </Typography>
       {!!from.length && (
-        <Box display="flex" gap={2} flexWrap="wrap">
+        <Box
+          sx={{
+            display: 'flex',
+            gap: 2,
+            flexWrap: 'wrap',
+          }}
+        >
           <Typography>{t('teamOptimizer.result.takenFrom')}</Typography>
           {from.map((location) => (
             <LocationName key={location} location={location} />
