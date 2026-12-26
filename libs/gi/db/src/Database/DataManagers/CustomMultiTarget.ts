@@ -38,7 +38,7 @@ const allReactionKeys = [
   ...allAdditiveReactions,
 ] as const
 
-const customTargetSchema = z
+export const customTargetSchema = z
   .object({
     weight: z.number().positive().catch(1),
     path: z.array(z.string()),

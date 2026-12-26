@@ -3,6 +3,7 @@ import { notEmpty, objMap } from '@genshin-optimizer/common/util'
 import type { CharacterKey, GenderKey } from '@genshin-optimizer/gi/consts'
 import type {
   ArtCharDatabase,
+  CustomMultiTarget,
   ICachedArtifact,
   ICachedCharacter,
   ICachedWeapon,
@@ -37,6 +38,19 @@ import {
 import { useContext, useDeferredValue, useEffect, useMemo } from 'react'
 import type { TeamData } from '../type/TeamData'
 import { getBuildTcArtifactData } from '../util/getBuildTcData'
+
+/** The team at some moment, in place of its own settings. */
+export type TeamSituation = {
+  onField?: CharacterKey
+  /** The last one wins; an empty value turns the conditional off. */
+  conditionals: readonly {
+    owner: CharacterKey | 'team'
+    path: readonly [sheet: string, name: string]
+    value: string
+  }[]
+  /** The members' custom targets; only these members have any. */
+  targets: Partial<Record<CharacterKey, CustomMultiTarget[]>>
+}
 
 type TeamDataBundle = {
   teamData: Partial<Record<CharacterKey, Data[]>>
@@ -146,7 +160,8 @@ export function getTeamDataCalc(
         char?: Omit<ICharacter, 'key'>
       }
     >
-  >
+  >,
+  situation?: TeamSituation
 ): TeamData | undefined {
   if (!teamId) return undefined
   const activeChar = database.teams.getActiveTeamChar(teamId)
@@ -158,11 +173,16 @@ export function getTeamDataCalc(
       teamId,
       overrideTeamCharId,
       mainStatAssumptionLevel,
-      override
+      override,
+      situation
     ) ?? {}
   if (!teamData || !teamBundle) return undefined
 
-  const calcData = uiDataForTeam(teamData, gender, activeChar.key)
+  const calcData = uiDataForTeam(
+    teamData,
+    gender,
+    situation?.onField ?? activeChar.key
+  )
 
   const data = objMap(calcData, (obj, ck) => {
     const { data: _, ...rest } = teamBundle[ck]!
@@ -185,13 +205,24 @@ export function getTeamData(
         char?: Omit<ICharacter, 'key'>
       }
     >
-  >
+  >,
+  situation?: TeamSituation
 ): TeamDataBundle | undefined {
   if (!teamId) return undefined
   const team = database.teams.get(teamId)
   if (!team) return undefined
   const { loadoutData, enemyOverride, conditional: teamConditional } = team
-  const teamBundleArr = loadoutData
+  // the active character goes first
+  const isOnField = (loadout: LoadoutDatum | undefined) =>
+    !!loadout &&
+    database.teamChars.get(loadout.teamCharId)?.key === situation?.onField
+  const inOrder = situation?.onField
+    ? [
+        ...loadoutData.filter(isOnField),
+        ...loadoutData.filter((loadout) => !isOnField(loadout)),
+      ]
+    : loadoutData
+  const teamBundleArr = inOrder
     .map((loadoutDatum) => {
       if (!loadoutDatum) return undefined
       const { teamCharId, buildType, buildTcId } = loadoutDatum
@@ -246,7 +277,8 @@ export function getTeamData(
 
       return getCharDataBundle(
         database,
-        isActiveTeamChar, // only true for the "main character"?
+        // only true for the "main character"?
+        situation ? !!situation.targets[characterKey] : isActiveTeamChar,
         mainLevel,
         {
           key: characterKey,
@@ -256,8 +288,12 @@ export function getTeamData(
           talent,
 
           infusionAura,
-          customMultiTargets,
-          conditional: { ...conditional, ...teamConditional },
+          customMultiTargets:
+            situation?.targets[characterKey] ?? customMultiTargets,
+          conditional: {
+            ...conditionalsIn(situation, characterKey, conditional),
+            ...conditionalsIn(situation, 'team', teamConditional),
+          },
           bonusStats,
 
           enemyOverride,
@@ -279,6 +315,28 @@ export function getTeamData(
   const teamData = objMap(teamBundle, ({ data }) => data)
   return { teamData, teamBundle }
 }
+
+/** An owner's conditionals with those of the situation. */
+function conditionalsIn<T extends object>(
+  situation: TeamSituation | undefined,
+  owner: CharacterKey | 'team',
+  own: T
+): T {
+  const changes = situation?.conditionals.filter((c) => c.owner === owner)
+  if (!changes?.length) return own
+  const result: Record<string, Record<string, string> | undefined> = {
+    ...(own as Record<string, Record<string, string>>),
+  }
+  for (const {
+    path: [sheet, name],
+    value,
+  } of changes) {
+    const { [name]: _, ...others } = result[sheet] ?? {}
+    result[sheet] = value ? { ...others, [name]: value } : others
+  }
+  return result as T
+}
+
 type CharBundle = {
   character: ICachedCharacter
   weapon: ICachedWeapon

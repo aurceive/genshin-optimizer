@@ -2,7 +2,13 @@ import type { ArtCharDatabase, TeamTargetSpec } from '@genshin-optimizer/gi/db'
 import { getTeamDataCalc } from '../hooks/useTeamData'
 import { artifactOverride, currentAssignment } from './assumedLevel'
 import { evaluateTeamExpression } from './expression'
-import { resolveTeamTargetSpec } from './target'
+import { evaluateRotation } from './rotation'
+import {
+  resolveTeamRef,
+  resolveTeamTargetSpec,
+  type TeamTarget,
+  teamTargetKey,
+} from './target'
 
 /** Member targets that can be used in team expressions, per member. */
 export function teamMemberTargets(database: ArtCharDatabase, teamId: string) {
@@ -39,7 +45,21 @@ export function evaluateCurrentTeamTarget(
   const members = teamMemberTargets(database, teamId)
   const { leaves, expression } = resolveTeamTargetSpec(spec, members)
   const values = new Map<string, number>()
-  for (const { teamCharId, customTarget } of leaves) {
+  for (const leaf of leaves) {
+    if ('rotation' in leaf) {
+      values.set(
+        teamTargetKey(leaf),
+        evaluateRotation(
+          database,
+          teamId,
+          leaf.rotation,
+          assignment,
+          assumedLevel
+        )
+      )
+      continue
+    }
+    const { teamCharId, customTarget } = leaf
     const member = database.teamChars.get(teamCharId)!
     const index = member.customMultiTargets.findIndex(
       ({ name }) => name === customTarget
@@ -56,17 +76,11 @@ export function evaluateCurrentTeamTarget(
     )?.[member.key]?.target
     const node = calc?.data[0]?.display?.['custom']?.[index]
     if (!calc || !node) throw new Error(`Cannot compute ${customTarget}`)
-    values.set(JSON.stringify([teamCharId, customTarget]), calc.get(node).value)
+    values.set(teamTargetKey(leaf), calc.get(node).value)
   }
-  const leafValue = (teamCharId: string, customTarget: string) =>
-    values.get(JSON.stringify([teamCharId, customTarget]))!
-  if (!expression)
-    return leafValue(leaves[0].teamCharId, leaves[0].customTarget)
+  const leafValue = (leaf: TeamTarget) => values.get(teamTargetKey(leaf))!
+  if (!expression) return leafValue(leaves[0])
   return evaluateTeamExpression(expression, (character, customTarget) =>
-    leafValue(
-      members.find(({ characterKey }) => characterKey === character)!
-        .teamCharId,
-      customTarget
-    )
+    leafValue(resolveTeamRef(character, customTarget, members))
   )
 }
