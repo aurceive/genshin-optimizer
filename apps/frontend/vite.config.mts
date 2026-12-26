@@ -68,7 +68,13 @@ export default defineConfig(() => ({
   ],
 
   define: {
-    'process.env': process.env,
+    // Only the site's own variables: everything here ends up in the published files, so the whole
+    // `process.env` would also publish the environment of the machine that runs the build.
+    'process.env': Object.fromEntries(
+      Object.entries(process.env).filter(([key]) =>
+        /^(NODE_ENV$|NX_(URLS?|GA|SHOW)_)/.test(key)
+      )
+    ),
     __VERSION__: `"${pkg.version}"`,
   },
 

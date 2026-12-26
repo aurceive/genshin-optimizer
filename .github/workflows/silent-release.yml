@@ -1,0 +1,46 @@
+name: Silent Release
+run-name: Silent Release of ${{ inputs.ref }}
+
+# Publishes the main site to the root of `gh-pages`, without a version bump or a GitHub release.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Commit or branch to publish'
+        type: string
+        default: 'main'
+
+concurrency:
+  group: ${{ github.workflow }}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref }}
+          # `gh-pages` pushes from its own clone, which does not see the credentials of this checkout
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'yarn'
+      - name: Yarn install
+        run: |
+          yarn install --immutable
+      - name: Set git config
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+        env:
+          TOKEN: ${{ github.token }}
+      - name: Build and publish
+        run: |
+          yarn run silent-release
+        env:
+          NX_DAEMON: false
