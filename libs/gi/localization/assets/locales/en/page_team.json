@@ -121,6 +121,18 @@
     "elapsed": "Time",
     "stoppedEarly": "The search was stopped before it found a team.",
     "bestSoFar": "Best so far: {{value}}",
+    "historyBest": "Best team so far",
+    "historyLimit": "Limit: no team exceeds it",
+    "historyNoLimit": "The limit is not known yet",
+    "sinceImproved": "since then",
+    "stage": {
+      "minima": "Checking whether the minimums can be reached",
+      "draft": "Looking for a good team to start with",
+      "ranges": "Finding what the builds can reach at most",
+      "builds": "Going through all promising builds",
+      "conflicts": "Sorting out teams whose members need the same artifact",
+      "count": "{{done}} of {{total}}"
+    },
     "limit": "No team can exceed {{value}}",
     "status": {
       "preparing": "Preparing the search…",

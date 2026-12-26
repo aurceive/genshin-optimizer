@@ -10,8 +10,9 @@ import {
 } from '@genshin-optimizer/common/ui'
 import { range, timeString } from '@genshin-optimizer/common/util'
 import type { TeamOptimizeSettings } from '@genshin-optimizer/gi/db'
-import { useDatabase } from '@genshin-optimizer/gi/db-ui'
+import { useDatabase, useDBMeta } from '@genshin-optimizer/gi/db-ui'
 import {
+  CharacterName,
   type TeamSearchProgress,
   TeamTargetValueError,
   useNumWorkers,
@@ -38,6 +39,7 @@ import { useDeferredValue, useEffect, useMemo, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import CurveCard, { type TeamCurvePoint } from './CurveCard'
 import { formatValue } from './format'
+import HistoryChart from './HistoryChart'
 import ResultCard from './ResultCard'
 import type { TeamSearchRun } from './searchStore'
 import { SearchTargetLabel } from './TargetLabel'
@@ -343,6 +345,43 @@ function ElapsedTime({ start, end }: TeamSearchRun['time']) {
   return <>{timeString(Math.max(0, (end ?? now) - start))}</>
 }
 
+/** What the search is busy with, and how much of just that is done. */
+function Stage({
+  stage: { stage, member, done, total },
+}: {
+  stage: NonNullable<TeamSearchProgress['stage']>
+}) {
+  const { t } = useTranslation('page_team')
+  const database = useDatabase()
+  const { gender } = useDBMeta()
+  const characterKey = member && database.teamChars.get(member)?.key
+  return (
+    <Box>
+      <Typography variant="body2" sx={{ color: 'text.secondary' }}>
+        {t(`teamOptimizer.stage.${stage}`)}
+        {characterKey && (
+          <>
+            {': '}
+            <CharacterName characterKey={characterKey} gender={gender} />
+          </>
+        )}
+        {done !== undefined &&
+          !!total &&
+          `, ${t('teamOptimizer.stage.count', { done, total })}`}
+      </Typography>
+      {done !== undefined && !!total && (
+        <LinearProgress
+          // another count starts anew instead of moving back
+          key={`${stage} ${member}`}
+          variant="determinate"
+          color="secondary"
+          value={(100 * done) / total}
+        />
+      )}
+    </Box>
+  )
+}
+
 function ProgressCard({
   run,
   progress,
@@ -350,7 +389,7 @@ function ProgressCard({
 }: {
   run: TeamSearchRun | undefined
   progress:
-    | Pick<TeamSearchProgress, 'status' | 'best' | 'limit' | 'curve'>
+    | Pick<TeamSearchProgress, 'status' | 'best' | 'limit' | 'curve' | 'stage'>
     | undefined
   children: React.ReactNode
 }) {
@@ -398,10 +437,23 @@ function ProgressCard({
             })}
           </Typography>
         )}
+        {running && !curve && !run.stopping && progress?.stage && (
+          <Stage stage={progress.stage} />
+        )}
         {running && best !== undefined && (
           <Typography>
             {t('teamOptimizer.bestSoFar', { value: formatValue(best) })}
+            {!curve && run.improvedAt !== undefined && (
+              <>
+                {' · '}
+                {t('teamOptimizer.sinceImproved')}:{' '}
+                <ElapsedTime start={run.improvedAt} />
+              </>
+            )}
           </Typography>
+        )}
+        {running && !curve && (
+          <HistoryChart start={run.time.start} history={run.history} />
         )}
         {limit !== undefined && (
           <Typography

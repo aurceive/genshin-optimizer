@@ -13,6 +13,35 @@ export type TeamSearchRunner = (
   request: TeamSearchRequest & { signal: AbortSignal }
 ) => AsyncIterable<TeamSearchProgress>
 
+/** The objective of the best team and its limit from some time on. */
+export type SearchMoment = { time: number; best?: number; limit?: number }
+
+/** More moments than this do not show in the chart. */
+const MAX_MOMENTS = 400
+/** Smaller changes of the limit, relative to it, are not kept. */
+const LIMIT_CHANGE = 1e-4
+
+export function addMoment(
+  history: readonly SearchMoment[],
+  moment: SearchMoment
+): readonly SearchMoment[] {
+  const last = history.at(-1)
+  const { best, limit } = moment
+  if (best === undefined && limit === undefined) return history
+  const sameLimit =
+    last?.limit === limit ||
+    (last?.limit !== undefined &&
+      limit !== undefined &&
+      Math.abs(last.limit - limit) <= LIMIT_CHANGE * Math.abs(last.limit))
+  if (last && last.best === best && sameLimit) return history
+  const kept =
+    history.length < MAX_MOMENTS
+      ? history
+      : // a new best team stays, of the rest every other one
+        history.filter(({ best }, i) => i % 2 || best !== history[i - 1]?.best)
+  return [...kept, moment]
+}
+
 /** The running search, or the last finished one. */
 export type TeamSearchRun = Readonly<{
   database: ArtCharDatabase
@@ -24,6 +53,10 @@ export type TeamSearchRun = Readonly<{
   changed: boolean
   progress?: TeamSearchProgress
   time: { start: number; end?: number }
+  /** When the best team was found. */
+  improvedAt?: number
+  /** How the best team and the limit came closer. */
+  history: readonly SearchMoment[]
   error?: Error
 }>
 
@@ -72,7 +105,18 @@ export function createTeamSearchStore(runner: TeamSearchRunner) {
       for await (const progress of runner({ ...request, signal: own.signal })) {
         const { best, curve } = run!.progress ?? {}
         const improved = progress.best !== best || progress.curve !== curve
-        update({ progress })
+        update({
+          progress,
+          // the chart of the curve takes over after the best team
+          ...(!progress.curve && {
+            history: addMoment(run!.history, {
+              time: Date.now(),
+              best: progress.best?.value.objective,
+              limit: progress.limit,
+            }),
+          }),
+          ...(progress.best !== best && { improvedAt: Date.now() }),
+        })
         // a page that is closed during the search keeps the best team so far
         if (progress.status !== 'running' || improved) save(request)
       }
@@ -140,6 +184,7 @@ export function createTeamSearchStore(runner: TeamSearchRunner) {
         running: true,
         stopping: false,
         changed: false,
+        history: [],
         time: { start: Date.now() },
       })
       watch(request)

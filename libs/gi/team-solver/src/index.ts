@@ -1,3 +1,4 @@
+export type { SearchStage } from './frontSearch.js'
 export { hasValue, openMinima } from './model.js'
 export type {
   SetRules,

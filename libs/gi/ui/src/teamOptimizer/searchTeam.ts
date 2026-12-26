@@ -2,6 +2,7 @@ import { SandboxStorage } from '@genshin-optimizer/common/database'
 import type { TeamConstraint, TeamTargetSpec } from '@genshin-optimizer/gi/db'
 import { ArtCharDatabase } from '@genshin-optimizer/gi/db'
 import type {
+  SearchStage,
   Team,
   TeamCurve,
   TeamSearchOptions,
@@ -22,6 +23,8 @@ export type TeamSearchProgress = {
    * now; null if they have no value. Comes with some event early on and stays.
    */
   current?: { objective: number; stat?: number } | null
+  /** What the search is doing; the member is a `teamCharId`. */
+  stage?: Omit<SearchStage, 'member'> & { member?: string }
   /** No team exceeds this value of the objective. */
   limit?: number
   /** The objective against the plotted target, once there is a best team. */
@@ -80,7 +83,7 @@ export async function* searchTeam(
     | undefined
   let last: TeamSearchProgress | undefined
   let current: TeamSearchProgress['current']
-  for await (const { best, ...event } of solveTeam(problem, {
+  for await (const { best, stage, ...event } of solveTeam(problem, {
     ...options,
     verify,
   })) {
@@ -88,6 +91,15 @@ export async function* searchTeam(
       ...event,
       ...(best && { best: resultOf(best.team) }),
       ...(current !== undefined && { current }),
+      ...(stage && {
+        stage: {
+          ...stage,
+          member:
+            stage.member === undefined
+              ? undefined
+              : evaluator.members[stage.member].teamCharId,
+        },
+      }),
     }
     yield last
     // after the first event, when the threads have something to do

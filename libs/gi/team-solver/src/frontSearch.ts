@@ -56,6 +56,24 @@ export type SearchSteps<T = void> = Generator<
 /** Every member's build, by its point on the front. */
 type Combination = { value: number; points: FrontPoint[] }
 
+/** What the search is busy with; how much is left after it is unknown. */
+export type SearchStage = {
+  stage: /** Whether each minimum can be reached. */
+    | 'minima'
+    /** Builds of a member for a first good team. */
+    | 'draft'
+    /** What the builds of a member reach at most. */
+    | 'ranges'
+    /** All builds of a member that may be part of a better team. */
+    | 'builds'
+    /** Teams whose members want the same artifact. */
+    | 'conflicts'
+  member?: number
+  /** Parts of this stage that are done, of all. */
+  done?: number
+  total?: number
+}
+
 export type FrontSearchOptions = {
   /** Objective of the best known team, if any; read again all the time. */
   record: () => number | undefined
@@ -63,6 +81,8 @@ export type FrontSearchOptions = {
   onTeam: (team: Team) => void
   /** After how long to give the rest of a front away, as `FrontWork`. */
   shareAfterMs?: number
+  /** Called often, before each part of a stage. */
+  onStage?: (stage: SearchStage) => void
   log?: (message: string) => void
 }
 
@@ -458,6 +478,7 @@ export function createFrontSearch(model: TeamModel) {
     record,
     onTeam,
     shareAfterMs = Number.POSITIVE_INFINITY,
+    onStage,
     log,
   }: FrontSearchOptions): SearchSteps {
     const threshold = thresholdOf(record)
@@ -503,7 +524,9 @@ export function createFrontSearch(model: TeamModel) {
         const front = frontOf(work, threshold)
         const plans = front.plans()
         let next = 0
+        const stage = beam ? 'draft' : 'builds'
         while (next < plans.length) {
+          onStage?.({ stage, member: m, done: next, total: plans.length })
           const late = performance.now() - started >= shareAfterMs
           if (late && plans.length - next > 1) {
             const rest = plans.slice(next)
@@ -557,6 +580,8 @@ export function createFrontSearch(model: TeamModel) {
         if (!top) return undefined
         const { value, item } = top
         const { banned, conflict } = item
+        // the draft looks at conflicts, too, but is a stage of its own
+        if (!beam) onStage?.({ stage: 'conflicts' })
         log?.(`open ${open.size + 1}, limit ${value}`)
         if (!conflict) {
           yield* add(banned)
@@ -596,7 +621,10 @@ export function createFrontSearch(model: TeamModel) {
     )
     // Without any team there is no record to leave out builds, so a minimum out
     // of reach would take long to notice.
-    for (const [c] of floors.entries()) if (!(yield* reachable(c))) return
+    for (const [c] of floors.entries()) {
+      onStage?.({ stage: 'minima', done: c, total: floors.length })
+      if (!(yield* reachable(c))) return
+    }
     // A weak record leaves out little, so look for a good team first.
     const draft = createBranches(box, DRAFT_BEAM)
     yield* draft.add(none)
@@ -606,7 +634,13 @@ export function createFrontSearch(model: TeamModel) {
       yield undefined
     }
 
-    const ranges = outputs.map((_, m) => outputRange(m))
+    const ranges: Range[] = []
+    for (const m of outputs.keys()) {
+      onStage?.({ stage: 'ranges', member: m, done: m, total: memberCount })
+      // hands over control first, so that the stage is seen
+      yield undefined
+      ranges.push(outputRange(m))
+    }
     yield undefined
     const exact = createBranches(ranges)
     // Small fronts first: what they really reach narrows the larger ones. A

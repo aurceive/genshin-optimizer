@@ -2,6 +2,7 @@ import {
   createFrontSearch,
   type FrontPoint,
   type FrontWork,
+  type SearchStage,
 } from './frontSearch.js'
 import { createLocalSearch, type LocalScore } from './localSearch.js'
 import { createTeamModel, type TeamModel } from './model.js'
@@ -36,6 +37,8 @@ export type SearchReply =
   | { reply: 'team'; team: Team; value: TeamValue }
   /** No team that the front search has not seen yet exceeds this. */
   | { reply: 'limit'; limit: number }
+  /** What the front search is doing now. */
+  | { reply: 'stage'; stage: SearchStage }
   /** Work of the front search that others can do. */
   | { reply: 'share'; work: FrontWork }
   /** Without `builds`: there are too many. */
@@ -104,8 +107,21 @@ export function createSearchHost(
   ): Promise<boolean> {
     fronts ??= createFrontSearch(model)
     if (!fronts) return false
+    let stage: SearchStage | undefined
+    let posted: SearchStage | undefined
+    let postedAt = Number.NEGATIVE_INFINITY
+    function postStage() {
+      if (!stage || stage === posted) return
+      post({ reply: 'stage', stage })
+      posted = stage
+      postedAt = performance.now()
+    }
     const steps = fronts.search({
       record: () => record,
+      onStage: (next) => {
+        stage = next
+        if (performance.now() - postedAt >= PAUSE_MS) postStage()
+      },
       ...(share && { shareAfterMs }),
       onTeam: (team) => {
         if (valueOfTeam(model, team).objective <= record!) return
@@ -120,6 +136,8 @@ export function createSearchHost(
         const results = new Promise<FrontPoint[] | undefined>((resolve) => {
           resume = resolve
         })
+        // the receiver counts on from here
+        postStage()
         post({ reply: 'share', work: value })
         const builds = await results
         if (!builds) return false
