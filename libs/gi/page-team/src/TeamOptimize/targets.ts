@@ -113,7 +113,14 @@ export function searchConfig(
     constraints.push({ target: spec, minimum: minimum ?? 0 })
   }
   const { assumedLevel } = settings
-  return { objective, constraints, ...(assumedLevel && { assumedLevel }) }
+  const plot = settings.plot && targetSpec(database, teamId, settings.plot)
+  if (settings.plot && !plot) return undefined
+  return {
+    objective,
+    constraints,
+    ...(assumedLevel && { assumedLevel }),
+    ...(plot && { plot }),
+  }
 }
 
 /**
@@ -132,7 +139,14 @@ export function settingsFromConfig(
   }))
   if (!objective || constraints.some(({ target }) => !target)) return undefined
   const { assumedLevel } = config
-  return { objective, constraints, ...(assumedLevel && { assumedLevel }) }
+  const plot = config.plot && targetRef(database, teamId, config.plot)
+  if (config.plot && !plot) return undefined
+  return {
+    objective,
+    constraints,
+    ...(assumedLevel && { assumedLevel }),
+    ...(plot && { plot }),
+  }
 }
 
 /** Keeps the selection on a team target that was renamed. */
@@ -146,9 +160,11 @@ export function renameTeamTarget(
       ? { teamTarget: to }
       : ref
   const objective = rename(settings.objective)
+  const plot = rename(settings.plot)
   return {
     ...settings,
     ...(objective && { objective }),
+    ...(plot && { plot }),
     constraints: settings.constraints.map(({ target, ...row }) => {
       const renamed = rename(target)
       return { ...row, ...(renamed && { target: renamed }) }

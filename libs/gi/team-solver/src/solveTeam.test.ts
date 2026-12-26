@@ -1,39 +1,15 @@
 import type { OptNode } from '@genshin-optimizer/gi/wr'
 import { dynRead, prod, sum } from '@genshin-optimizer/gi/wr'
+import { hostedWorker } from './hostedWorker.test-util.js'
 import type { Team, TeamProblem } from './problem.js'
 import { randomProblem } from './randomProblem.test-util.js'
-import { createSearchHost, type SearchReply } from './searchHost.js'
+import type { SearchReply } from './searchHost.js'
 import {
   type SearchPort,
   solveTeam,
   type TeamSearchEvent,
   type TeamSearchOptions,
 } from './solveTeam.js'
-
-/** A worker on this thread. `intercept` may change or drop its replies. */
-function hostedWorker(
-  intercept: (reply: SearchReply) => SearchReply | undefined = (reply) => reply,
-  shareAfterMs?: number
-): SearchPort {
-  let ended = false
-  const port: SearchPort = {
-    postMessage: (command) => {
-      const copy = structuredClone(command)
-      setTimeout(() => !ended && void handle(copy), 0)
-    },
-    terminate: () => {
-      ended = true
-      stop()
-    },
-    onmessage: null,
-    onerror: null,
-  }
-  const { handle, stop } = createSearchHost((reply) => {
-    const data = intercept(structuredClone(reply))
-    if (data && !ended) port.onmessage?.({ data } as MessageEvent<SearchReply>)
-  }, shareAfterMs)
-  return port
-}
 
 async function solve(
   problem: TeamProblem,
@@ -226,6 +202,20 @@ describe('solving a team', () => {
     }
     expect(events.at(-1)!.status).toBe('stopped')
     expect(events.at(-1)!.best).toBeDefined()
+  })
+
+  it('starts from a known team', async () => {
+    const { last } = await solve(problem, { verify })
+    const known = last.best!.team
+    const { events } = await solve(problem, { verify, known })
+    // nothing beats it, so it is the only team reported
+    expect(new Set(events.map(({ best }) => best!.team))).toEqual(
+      new Set([known])
+    )
+    expect(events.at(-1)!.status).toBe('proven')
+    await expect(
+      solve(problem, { verify: () => undefined, known })
+    ).rejects.toThrow('not allowed')
   })
 
   it('does nothing when stopped before it starts', async () => {

@@ -9,10 +9,7 @@ import {
   DropdownButton,
 } from '@genshin-optimizer/common/ui'
 import { range, timeString } from '@genshin-optimizer/common/util'
-import type {
-  TeamOptimizeSettings,
-  TeamTargetSpec,
-} from '@genshin-optimizer/gi/db'
+import type { TeamOptimizeSettings } from '@genshin-optimizer/gi/db'
 import { useDatabase } from '@genshin-optimizer/gi/db-ui'
 import {
   type TeamSearchProgress,
@@ -39,12 +36,13 @@ import {
 } from '@mui/material'
 import { useEffect, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
+import CurveCard, { type TeamCurvePoint } from './CurveCard'
 import { formatValue } from './format'
 import ResultCard from './ResultCard'
 import type { TeamSearchRun } from './searchStore'
-import TargetLabel from './TargetLabel'
+import { SearchTargetLabel } from './TargetLabel'
 import TeamTargetSelector from './TeamTargetSelector'
-import { searchConfig, settingsFromConfig, targetRef } from './targets'
+import { searchConfig, settingsFromConfig } from './targets'
 import {
   finishAlert,
   teamSearchStore,
@@ -74,6 +72,7 @@ export default function SearchSection({
   )
   const [threads, nativeThreads, setThreads] = useNumWorkers()
   const [selectedId, setSelectedId] = useState('')
+  const [chosen, setChosen] = useState<TeamCurvePoint>()
   const notifies = useFinishAlert()
   const isSM = ['xs', 'sm'].includes(useMediaQueryUp())
   // the targets may be gone since they were chosen
@@ -89,6 +88,15 @@ export default function SearchSection({
   const live = run && (run.running || run.progress) ? run : undefined
   const progress = live ? live.progress : result
   const config = live ? live.config : result?.config
+  const curve = progress?.curve
+  // the point may belong to another search
+  const point =
+    chosen &&
+    curve?.points.find(
+      ({ assignment, stat }) =>
+        stat === chosen.stat &&
+        JSON.stringify(assignment) === JSON.stringify(chosen.assignment)
+    )
 
   function start() {
     const config = searchConfig(database, teamId, settings)
@@ -236,7 +244,10 @@ export default function SearchSection({
                 {saved.map(([id, { timestamp, config }]) => (
                   <MenuItem key={id} value={id}>
                     {new Date(timestamp).toLocaleString()} —{' '}
-                    <Target teamId={teamId} target={config.objective} />
+                    <SearchTargetLabel
+                      teamId={teamId}
+                      target={config.objective}
+                    />
                   </MenuItem>
                 ))}
               </TextField>
@@ -256,13 +267,35 @@ export default function SearchSection({
           )}
         </ProgressCard>
       )}
-      {progress?.best && config && (
+      <CurveCard
+        teamId={teamId}
+        settings={settings}
+        onSettings={onSettings}
+        disabled={running}
+        curve={curve}
+        config={config}
+        selected={point?.stat}
+        onSelect={setChosen}
+      />
+      {point && config ? (
         <ResultCard
+          key={point.stat}
           teamId={teamId}
-          best={progress.best}
+          best={point}
           config={config}
-          proven={progress.status === 'proven'}
+          proven={point.proven}
+          fromCurve={{ onClose: () => setChosen(undefined) }}
         />
+      ) : (
+        progress?.best &&
+        config && (
+          <ResultCard
+            teamId={teamId}
+            best={progress.best}
+            config={config}
+            proven={progress.status === 'proven'}
+          />
+        )
       )}
     </>
   )
@@ -273,27 +306,9 @@ function SearchError({ error, teamId }: { error: Error; teamId: string }) {
   if (!(error instanceof TeamTargetValueError)) return <>{error.message}</>
   return (
     <>
-      <Target teamId={teamId} target={error.target} />:{' '}
+      <SearchTargetLabel teamId={teamId} target={error.target} />:{' '}
       {t('teamOptimizer.noValue')}
     </>
-  )
-}
-
-/** A target of a search, by name if the team still has it. */
-function Target({
-  teamId,
-  target,
-}: {
-  teamId: string
-  target: TeamTargetSpec
-}) {
-  const database = useDatabase()
-  const ref = targetRef(database, teamId, target)
-  if (ref) return <TargetLabel target={ref} />
-  return (
-    <span>
-      {'expression' in target ? target.expression : target.customTarget}
-    </span>
   )
 }
 
@@ -314,18 +329,23 @@ function ProgressCard({
   children,
 }: {
   run: TeamSearchRun | undefined
-  progress: Pick<TeamSearchProgress, 'status' | 'best' | 'limit'> | undefined
+  progress:
+    | Pick<TeamSearchProgress, 'status' | 'best' | 'limit' | 'curve'>
+    | undefined
   children: React.ReactNode
 }) {
   const { t } = useTranslation('page_team')
   const running = !!run?.running
   const best = progress?.best?.value.objective
   const limit = progress?.limit
+  const curve = progress?.curve
   const status = running
     ? run.stopping
       ? 'stopping'
       : progress
-        ? 'searching'
+        ? curve
+          ? 'plotting'
+          : 'searching'
         : 'preparing'
     : run?.error
       ? 'failed'
@@ -345,6 +365,14 @@ function ProgressCard({
             </>
           )}
         </Typography>
+        {running && curve && (
+          <Typography variant="body2" color="text.secondary">
+            {t('teamOptimizer.curve.progress', {
+              done: curve.done,
+              total: curve.total,
+            })}
+          </Typography>
+        )}
         {running && best !== undefined && (
           <Typography>
             {t('teamOptimizer.bestSoFar', { value: formatValue(best) })}

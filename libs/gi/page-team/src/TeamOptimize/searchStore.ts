@@ -53,6 +53,7 @@ export function createTeamSearchStore(runner: TeamSearchRunner) {
       // undefined takes away what an earlier save had
       best: progress.best,
       limit: progress.limit,
+      curve: progress.curve,
       elapsedMs: Date.now() - time.start,
       timestamp: Date.now(),
     }
@@ -69,7 +70,8 @@ export function createTeamSearchStore(runner: TeamSearchRunner) {
     )
     try {
       for await (const progress of runner({ ...request, signal: own.signal })) {
-        const improved = progress.best !== run!.progress?.best
+        const { best, curve } = run!.progress ?? {}
+        const improved = progress.best !== best || progress.curve !== curve
         update({ progress })
         // a page that is closed during the search keeps the best team so far
         if (progress.status !== 'running' || improved) save(request)

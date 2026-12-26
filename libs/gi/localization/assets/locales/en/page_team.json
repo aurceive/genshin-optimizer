@@ -117,6 +117,7 @@
     "status": {
       "preparing": "Preparing the search…",
       "searching": "Searching…",
+      "plotting": "Best team found, drawing the chart…",
       "stopping": "Stopping…",
       "proven": "Finished: no team is better.",
       "noTeam": "Finished: no team fits these settings.",
@@ -177,7 +178,25 @@
       "mainStats": "Main stats",
       "multiTargets": "Multi-targets: {{count}}"
     },
-    "noValue": "has no value in this team. Check the target with the current builds."
+    "noValue": "has no value in this team. Check the target with the current builds.",
+    "curve": {
+      "title": "Chart: the target against",
+      "select": "Choose a target for the chart",
+      "reset": "No chart",
+      "tooltip": "After the best team, the search looks for the best teams with at least so much of the chosen target, at 16 values up to the most that any team reaches. This takes several times as long as the best team alone. To plot a stat such as Energy Recharge, add it to a member as a custom multi-target.",
+      "hint": "Each point is the best team with at least that much. Teams between the points may do better than the line. Click a point to see its team.",
+      "table": "Table",
+      "best": "Best teams",
+      "current": "Current builds",
+      "team": "Team of the chart",
+      "back": "Back to the best team",
+      "show": "Show team",
+      "progress": "Chart: {{done}} of {{total}} values",
+      "incomplete": "The chart is not finished: {{done}} of {{total}} values were searched.",
+      "unproven": "Some points are not proven: a better team may exist there.",
+      "maximumUnproven": "It is not proven that the chart ends here: some team may reach more.",
+      "single": "The best team also has the most of the chosen target, so there is nothing to trade."
+    }
   },
   "loadout": {
     "edit": "Edit Loadout",

@@ -77,9 +77,14 @@ it('fills the form from a saved search while its targets exist', () => {
     objective: { teamTarget: 'sum' },
     constraints: [{ target: odette, minimum: 1 }],
     assumedLevel: 20,
+    plot: mitya,
   }
   const config = searchConfig(database, teamId, settings)!
   expect(config.assumedLevel).toBe(20)
+  expect(config.plot).toEqual(targetSpec(database, teamId, mitya))
+  // a search without the chosen chart would not be what was asked for
+  const gone = { ...settings, plot: { teamTarget: 'gone' } }
+  expect(searchConfig(database, teamId, gone)).toBeUndefined()
   expect(settingsFromConfig(database, teamId, config)).toEqual(settings)
   database.teams.set(teamId, {
     teamTargets: [{ name: 'sum', expression: '[Mitya: burst] * 3' }],
@@ -94,6 +99,7 @@ it('follows a renamed team target', () => {
         objective: { teamTarget: 'sum' },
         constraints: [{ target: { teamTarget: 'sum' }, minimum: 1 }, {}],
         assumedLevel: 20,
+        plot: { teamTarget: 'sum' },
       },
       'sum',
       'total'
@@ -102,5 +108,6 @@ it('follows a renamed team target', () => {
     objective: { teamTarget: 'total' },
     constraints: [{ target: { teamTarget: 'total' }, minimum: 1 }, {}],
     assumedLevel: 20,
+    plot: { teamTarget: 'total' },
   })
 })

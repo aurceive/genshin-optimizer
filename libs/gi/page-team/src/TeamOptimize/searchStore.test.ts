@@ -126,3 +126,33 @@ it('tells when a search ends, but not when it was stopped', async () => {
   await finished(store)
   expect(alert.mock.calls).toEqual([['done']])
 })
+
+it('saves the chart as it grows, and is silent when it is stopped', async () => {
+  const assignment = { a: ['1', '2', '3', '4', '5'] }
+  const value = { objective: 5, constraints: [] }
+  const best = { assignment, value }
+  const curve = {
+    points: [{ assignment, value, stat: 1, proven: true }],
+    done: 0,
+    total: 16,
+    maximumProven: true,
+  }
+  const { database, store, request } = setup(async function* ({ signal }) {
+    yield { status: 'proven', best }
+    yield { status: 'proven', best, curve }
+    await new Promise((resolve) =>
+      signal.addEventListener('abort', resolve, { once: true })
+    )
+  })
+  const alert = vi.fn()
+  createFinishAlert(store, alert).set('done')
+  store.start(request)
+  await vi.waitFor(() =>
+    expect(database.teamOptResults.values).toMatchObject([
+      { status: 'proven', best, curve },
+    ])
+  )
+  store.stop()
+  await finished(store)
+  expect(alert).not.toHaveBeenCalled()
+})

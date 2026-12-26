@@ -81,6 +81,8 @@ export type TeamOptimizeSettings = {
   constraints: TeamOptimizeConstraint[]
   /** The least level that the main stats of all artifacts count as. */
   assumedLevel?: number
+  /** What the chart shows the objective against. */
+  plot?: TeamTargetRef
 }
 
 function validateTargetRef(obj: unknown): TeamTargetRef | undefined {
@@ -97,11 +99,12 @@ function validateTargetRef(obj: unknown): TeamTargetRef | undefined {
 
 function validateTeamOptimize(obj: unknown): TeamOptimizeSettings | undefined {
   if (!obj || typeof obj !== 'object') return undefined
-  const { objective, constraints, assumedLevel } = obj as Record<
+  const { objective, constraints, assumedLevel, plot } = obj as Record<
     string,
     unknown
   >
   const validObjective = validateTargetRef(objective)
+  const validPlot = validateTargetRef(plot)
   return {
     ...(validObjective && { objective: validObjective }),
     constraints: (Array.isArray(constraints) ? constraints : []).flatMap(
@@ -121,6 +124,7 @@ function validateTeamOptimize(obj: unknown): TeamOptimizeSettings | undefined {
     ...(typeof assumedLevel === 'number' &&
       assumedLevel > 0 &&
       assumedLevel <= 20 && { assumedLevel }),
+    ...(validPlot && { plot: validPlot }),
   }
 }
 export type LoadoutExportSetting = {

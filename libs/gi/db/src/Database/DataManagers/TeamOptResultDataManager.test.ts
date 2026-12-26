@@ -15,6 +15,7 @@ describe('team optimizer results', () => {
         { target: { expression: '' }, minimum: 0 },
       ],
       assumedLevel: 20,
+      plot: { teamCharId: 'a', customTarget: 'ER' },
     },
     status: 'stopped',
     best: {
@@ -22,6 +23,19 @@ describe('team optimizer results', () => {
       value: { objective: 10, constraints: [2, 0] },
     },
     limit: 12,
+    curve: {
+      points: [
+        {
+          assignment: { a: ['1', '2', '3', '4', '5'] },
+          value: { objective: 10, constraints: [2, 0] },
+          stat: 2,
+          proven: true,
+        },
+      ],
+      done: 1,
+      total: 16,
+      maximumProven: false,
+    },
     elapsedMs: 100,
     timestamp,
   })
@@ -69,6 +83,7 @@ describe('team optimizer results', () => {
         {},
       ],
       assumedLevel: 16,
+      plot: { character: 'Mitya' as const, target: 'ER' },
     }
     database.teams.set(teamId, { teamTargets, teamOptimize })
     database = new ArtCharDatabase(1, storage)
@@ -82,6 +97,7 @@ describe('team optimizer results', () => {
         objective: { character: 'Nobody', target: 'ER' },
         constraints: [{ target: {}, minimum: Number.NaN }],
         assumedLevel: 21,
+        plot: { target: 'ER' },
       },
     } as never)
     expect(database.teams.get(teamId)).toMatchObject({
@@ -91,5 +107,6 @@ describe('team optimizer results', () => {
     expect(database.teams.get(teamId)!.teamOptimize!.assumedLevel).toBe(
       undefined
     )
+    expect(database.teams.get(teamId)!.teamOptimize!.plot).toBe(undefined)
   })
 })

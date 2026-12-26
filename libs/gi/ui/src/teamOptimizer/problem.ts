@@ -6,6 +6,7 @@ import type {
 } from '@genshin-optimizer/gi/db'
 import type {
   Team,
+  TeamCurveValue,
   TeamProblem,
   TeamValue,
 } from '@genshin-optimizer/gi/team-solver'
@@ -26,20 +27,23 @@ export class TeamTargetValueError extends Error {
 
 /**
  * The search for a team's builds as numbers, for `solveTeam`. Main stats count
- * as of the assumed level at least.
+ * as of the assumed level at least. With `plot`, `curve` has what
+ * `solveTeamCurve` needs to show the objective against that target.
  */
 export function createTeamProblem(
   database: ArtCharDatabase,
   teamId: string,
   objective: TeamTargetSpec,
   constraints: readonly TeamConstraint[],
-  assumedLevel = 0
+  assumedLevel = 0,
+  plot?: TeamTargetSpec
 ) {
   const evaluator = createTeamEvaluator(
     database,
     teamId,
     objective,
-    constraints,
+    // evaluated like a constraint, but nothing has to be reached
+    plot ? [...constraints, { target: plot, minimum: 0 }] : constraints,
     assumedLevel
   )
   const { members, domains, setRules } = evaluator
@@ -50,12 +54,17 @@ export function createTeamProblem(
 
   evaluator.checkTargets()
   const specs = [objective, ...constraints.map(({ target }) => target)]
-  const compiled = compileTeamTargets(database, teamId, specs)
+  const plotted = plot ? [plot] : []
+  const compiled = compileTeamTargets(database, teamId, [...specs, ...plotted])
   const { stats } = compiled
-  const targets = [...compiled.targets, ...stats.map(({ value }) => value)]
+  const targets = [
+    ...compiled.targets.slice(0, specs.length),
+    ...stats.map(({ value }) => value),
+  ]
+  const plotTargets = compiled.targets.slice(specs.length)
   const keys = new Set<string>()
   forEachNodes(
-    targets,
+    [...targets, ...plotTargets],
     (node) => {
       if (node.operation === 'read') keys.add(node.path[1])
     },
@@ -96,6 +105,8 @@ export function createTeamProblem(
   if (full.members.every(({ slots }) => slots.every((s) => s.length))) {
     const failed = specs.findIndex((_, i) => !hasValue(full, i))
     if (failed >= 0) throw new TeamTargetValueError(specs[failed])
+    if (plot && !hasValue({ ...full, targets: plotTargets }, 0))
+      throw new TeamTargetValueError(plot)
   }
   // A minimum that every team reaches would only make the search slower.
   const open = openMinima(full)
@@ -106,11 +117,30 @@ export function createTeamProblem(
   }
   /** The values of a team, undefined for one that is not allowed. */
   function verify(team: Team): TeamValue | undefined {
+    const value = valuesOfTeam(team)
+    if (!value) return undefined
+    const { objective, constraints } = value
+    return { objective, constraints }
+  }
+  function valuesOfTeam(team: Team) {
     const assignment = toAssignment(team)
     if (evaluator.check(assignment).length) return undefined
     const { objective, constraints, stats } = evaluator.evaluate(assignment)
-    const all = [...constraints, ...stats]
-    return { objective, constraints: open.map((i) => all[i]) }
+    const all = [...constraints.slice(0, specs.length - 1), ...stats]
+    return {
+      objective,
+      constraints: open.map((i) => all[i]),
+      plotted: constraints[specs.length - 1],
+    }
   }
-  return { problem, evaluator, toAssignment, verify }
+  const curve = plot && {
+    stat: plotTargets[0],
+    verify(team: Team): TeamCurveValue | undefined {
+      const value = valuesOfTeam(team)
+      if (!value) return undefined
+      const { plotted, ...rest } = value
+      return { ...rest, stat: plotted }
+    },
+  }
+  return { problem, evaluator, toAssignment, verify, curve }
 }
