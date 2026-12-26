@@ -110,6 +110,54 @@ describe('team optimizer results', () => {
     expect(database.teams.get(teamId)!.teamOptimize!.plot).toBe(undefined)
   })
 
+  test('the artifact filters of a team are stored, valid and not shared', () => {
+    const defaults = {
+      levelLow: 20,
+      levelHigh: 20,
+      excludedLocations: [],
+      artExclusion: [],
+      useExcludedArts: false,
+    }
+    expect(database.teams.getArtifactFilters(teamId)).toEqual(defaults)
+    database.chars.set('Sucrose', { key: 'Sucrose', level: 1 })
+    const id = database.arts.new({
+      setKey: 'WanderersTroupe',
+      slotKey: 'flower',
+      rarity: 5,
+      level: 0,
+      mainStatKey: 'hp',
+      substats: [],
+      location: '',
+      lock: false,
+    })
+    database.teams.set(teamId, {
+      teamOptimize: {
+        constraints: [],
+        artifactFilters: {
+          levelLow: 8,
+          levelHigh: 4,
+          excludedLocations: ['Sucrose', 'Iansan'],
+          artExclusion: [id, id, 'missing'],
+          useExcludedArts: true,
+        },
+      },
+    })
+    database = new ArtCharDatabase(1, storage)
+    expect(database.teams.getArtifactFilters(teamId)).toEqual({
+      levelLow: 4,
+      levelHigh: 4,
+      excludedLocations: ['Sucrose'],
+      artExclusion: [id],
+      useExcludedArts: true,
+    })
+    const imported = database.teams.import(database.teams.export(teamId, []))
+    expect(database.teams.getArtifactFilters(imported)).toEqual({
+      ...defaults,
+      levelLow: 4,
+      levelHigh: 4,
+    })
+  })
+
   test('rotations are stored with the team', () => {
     const buff = {
       owner: 'Mitya' as const,

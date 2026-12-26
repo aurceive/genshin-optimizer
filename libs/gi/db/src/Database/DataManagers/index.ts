@@ -49,6 +49,7 @@ import type {
   OptConfig,
   StatFilterSetting,
   StatFilters,
+  TeamArtifactFilters,
 } from './OptConfigDataManager'
 import {
   allArtifactSetExclusionKeys,
@@ -171,6 +172,7 @@ export type {
   RotationMoment,
   StatFilterSetting,
   StatFilters,
+  TeamArtifactFilters,
   Team,
   TeamCharacter,
   TeamConstraint,

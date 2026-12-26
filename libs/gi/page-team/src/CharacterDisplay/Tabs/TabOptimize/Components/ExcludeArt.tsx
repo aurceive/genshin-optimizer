@@ -11,6 +11,7 @@ import {
   useInfScroll,
 } from '@genshin-optimizer/common/ui'
 import { filterFunction } from '@genshin-optimizer/common/util'
+import type { OptConfig } from '@genshin-optimizer/gi/db'
 import {
   TeamCharacterContext,
   useDatabase,
@@ -52,39 +53,67 @@ export default function ExcludeArt({
   disabled?: boolean
   excludedTotal: string
 }) {
-  const { t } = useTranslation('page_character_optimize')
   const database = useDatabase()
   const {
     teamChar: { optConfigId },
   } = useContext(TeamCharacterContext)
   const { artExclusion, useExcludedArts } = useOptConfig(optConfigId)!
+  const onChange = useCallback(
+    (change: Partial<ArtExclusion>) =>
+      database.optConfigs.set(optConfigId, change),
+    [database, optConfigId]
+  )
+  return (
+    <ExcludeArtEditor
+      disabled={disabled}
+      excludedTotal={excludedTotal}
+      artExclusion={artExclusion}
+      useExcludedArts={useExcludedArts}
+      onChange={onChange}
+    />
+  )
+}
+
+type ArtExclusion = Pick<OptConfig, 'artExclusion' | 'useExcludedArts'>
+
+/** The list of excluded artifacts, wherever that setting is kept. */
+export function ExcludeArtEditor({
+  disabled = false,
+  excludedTotal,
+  artExclusion,
+  useExcludedArts,
+  onChange,
+  texts,
+}: ArtExclusion & {
+  disabled?: boolean
+  excludedTotal: string
+  onChange: (change: Partial<ArtExclusion>) => void
+  /** Instead of the texts that speak of one character. */
+  texts?: { tooltip: string; add: string; select: string }
+}) {
+  const { t } = useTranslation('page_character_optimize')
   const [show, onOpen, onClose] = useBoolState(false)
   const numExcludedArt = artExclusion.length
   const [showSel, onOpenSel, onCloseSel] = useBoolState(false)
   const onExclude = useCallback(
-    (ids: string[]) => {
-      database.optConfigs.set(optConfigId, {
+    (ids: string[]) =>
+      onChange({
         artExclusion: [...artExclusion, ...ids],
         useExcludedArts: false,
-      })
-    },
-    [database, optConfigId, artExclusion]
+      }),
+    [onChange, artExclusion]
   )
   const onInclude = useCallback(
-    (ids: string[]) => {
-      database.optConfigs.set(optConfigId, {
+    (ids: string[]) =>
+      onChange({
         artExclusion: artExclusion.filter((i) => !ids.includes(i)),
         useExcludedArts: false,
-      })
-    },
-    [database, optConfigId, artExclusion]
+      }),
+    [onChange, artExclusion]
   )
   const toggleArtExclusion = useCallback(
-    () =>
-      database.optConfigs.set(optConfigId, {
-        useExcludedArts: !useExcludedArts,
-      }),
-    [database, optConfigId, useExcludedArts]
+    () => onChange({ useExcludedArts: !useExcludedArts }),
+    [onChange, useExcludedArts]
   )
 
   return (
@@ -110,7 +139,9 @@ export default function ExcludeArt({
                 </Typography>
                 <InfoTooltip
                   title={
-                    <Typography>{t('excludeArt.title_tooltip')}</Typography>
+                    <Typography>
+                      {texts?.tooltip ?? t('excludeArt.title_tooltip')}
+                    </Typography>
                   }
                 />
               </Box>
@@ -130,6 +161,7 @@ export default function ExcludeArt({
               onExclude={onExclude}
               onInclude={onInclude}
               artExclusion={artExclusion}
+              title={texts?.select ?? t('excludeArt.selExc')}
             />
             <Button
               fullWidth
@@ -138,7 +170,7 @@ export default function ExcludeArt({
               sx={{ mb: 1 }}
               startIcon={<AddIcon />}
             >
-              {t('excludeArt.addExc')}
+              {texts?.add ?? t('excludeArt.addExc')}
             </Button>
             {!!numExcludedArt && (
               <CardThemed bgt="light" sx={{ mb: 1 }}>
@@ -331,14 +363,15 @@ function ArtifactSelectModal({
   show,
   onClose,
   artExclusion,
+  title,
 }: {
   onExclude: (ids: string[]) => void
   onInclude: (ids: string[]) => void
   show: boolean
   onClose: () => void
   artExclusion: string[]
+  title: string
 }) {
-  const { t } = useTranslation('page_character_optimize')
   const database = useDatabase()
   const [filterOption, filterOptionDispatch] = useReducer(
     filterOptionReducer,
@@ -373,7 +406,7 @@ function ArtifactSelectModal({
     >
       <CardThemed>
         <CardHeader
-          title={t('excludeArt.selExc')}
+          title={title}
           action={
             <IconButton onClick={onClose}>
               <CloseIcon />

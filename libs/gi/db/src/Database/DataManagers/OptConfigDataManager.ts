@@ -123,6 +123,16 @@ const optConfigSchema = z.object({
 })
 export type OptConfig = z.infer<typeof optConfigSchema>
 
+/** The artifact filters that the team optimizer has for the whole team. */
+export const teamArtifactFiltersSchema = optConfigSchema.pick({
+  levelLow: true,
+  levelHigh: true,
+  excludedLocations: true,
+  artExclusion: true,
+  useExcludedArts: true,
+})
+export type TeamArtifactFilters = z.infer<typeof teamArtifactFiltersSchema>
+
 export class OptConfigDataManager extends DataManager<
   string,
   'optConfigs',

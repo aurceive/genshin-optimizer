@@ -76,16 +76,52 @@ export default function UseEquipped({
   disabled?: boolean
   allowListTotal: string
 }) {
-  const { t } = useTranslation('page_character_optimize')
-  const { t: t_pc } = useTranslation('page_character')
   const {
     teamChar: { optConfigId },
   } = useContext(TeamCharacterContext)
   const {
     character: { key: characterKey },
   } = useContext(CharacterContext)
-  const { silly } = useContext(SillyContext)
   const { excludedLocations } = useOptConfig(optConfigId)!
+  const database = useDatabase()
+  const ownLocations = useMemo(
+    () => [charKeyToLocCharKey(characterKey)],
+    [characterKey]
+  )
+  const onChange = useCallback(
+    (excludedLocations: LocationCharacterKey[]) =>
+      database.optConfigs.set(optConfigId, { excludedLocations }),
+    [database, optConfigId]
+  )
+  return (
+    <UseEquippedEditor
+      disabled={disabled}
+      allowListTotal={allowListTotal}
+      excludedLocations={excludedLocations}
+      ownLocations={ownLocations}
+      onChange={onChange}
+    />
+  )
+}
+
+/** Whose equipped artifacts may be used, wherever that setting is kept. */
+export function UseEquippedEditor({
+  disabled = false,
+  allowListTotal,
+  excludedLocations,
+  ownLocations,
+  onChange,
+}: {
+  disabled?: boolean
+  allowListTotal: string
+  excludedLocations: LocationCharacterKey[]
+  /** Always allowed, so not in the list. Must be memoized. */
+  ownLocations: LocationCharacterKey[]
+  onChange: (excludedLocations: LocationCharacterKey[]) => void
+}) {
+  const { t } = useTranslation('page_character_optimize')
+  const { t: t_pc } = useTranslation('page_character')
+  const { silly } = useContext(SillyContext)
   const database = useDatabase()
   const [show, onOpen, onClose] = useBoolState(false)
   const [searchTerm, setSearchTerm] = useState('')
@@ -106,10 +142,7 @@ export default function UseEquipped({
         Array.from(
           new Set(
             charEntries
-              .filter(
-                ([ck]) =>
-                  charKeyToLocCharKey(ck) !== charKeyToLocCharKey(characterKey)
-              )
+              .filter(([ck]) => !ownLocations.includes(charKeyToLocCharKey(ck)))
               .filter(([ck]) =>
                 filterFunction(
                   {
@@ -126,7 +159,7 @@ export default function UseEquipped({
       ),
     [
       charEntries,
-      characterKey,
+      ownLocations,
       deferredElementKeys,
       deferredWeaponTypeKeys,
       deferredCharacterRarityKeys,
@@ -141,13 +174,10 @@ export default function UseEquipped({
     () =>
       new Set(
         charKeys
-          .filter(
-            (ck) =>
-              charKeyToLocCharKey(ck) !== charKeyToLocCharKey(characterKey)
-          )
           .map(charKeyToLocCharKey)
+          .filter((location) => !ownLocations.includes(location))
       ).size,
-    [charKeys, characterKey]
+    [charKeys, ownLocations]
   )
 
   const locList = useMemo(
@@ -195,10 +225,7 @@ export default function UseEquipped({
 
     return bulkCatTotal(catKeys, (ctMap) =>
       charEntries
-        .filter(
-          ([ck]) =>
-            charKeyToLocCharKey(ck) !== charKeyToLocCharKey(characterKey)
-        )
+        .filter(([ck]) => !ownLocations.includes(charKeyToLocCharKey(ck)))
         .forEach(([ck]) => {
           const eleKey = getCharEle(ck)
           const charStat = getCharStat(ck)
@@ -243,25 +270,15 @@ export default function UseEquipped({
           }
         })
     )
-  }, [charEntries, charKeyMap, characterKey, excludedLocations, locList])
+  }, [charEntries, charKeyMap, ownLocations, excludedLocations, locList])
 
   const allowAll = useCallback(
-    () =>
-      database.optConfigs.set(optConfigId, {
-        excludedLocations: excludedLocations.filter(
-          (key) => !locList.includes(key)
-        ),
-      }),
-    [database, optConfigId, excludedLocations, locList]
+    () => onChange(excludedLocations.filter((key) => !locList.includes(key))),
+    [onChange, excludedLocations, locList]
   )
   const disallowAll = useCallback(
-    () =>
-      database.optConfigs.set(optConfigId, {
-        excludedLocations: Array.from(
-          new Set(excludedLocations.concat(locList))
-        ),
-      }),
-    [database, optConfigId, excludedLocations, locList]
+    () => onChange(Array.from(new Set(excludedLocations.concat(locList)))),
+    [onChange, excludedLocations, locList]
   )
 
   // Local state to track dragged characters
@@ -269,21 +286,21 @@ export default function UseEquipped({
   const toggleAllow = useRef(false)
   const onMouseUp = useCallback(() => {
     if (!charList.size) return
-    database.optConfigs.set(optConfigId, ({ excludedLocations }) => {
-      const lkArray = [...charList]
-      const newExcludedLocations = lkArray
+    const lkArray = [...charList]
+    onChange(
+      lkArray
         .filter((lk) => !excludedLocations.includes(lk))
         .concat(excludedLocations.filter((lk) => !lkArray.includes(lk)))
-      return {
-        excludedLocations: newExcludedLocations,
-      }
-    })
+    )
     setCharList(() => new Set())
-  }, [charList, database.optConfigs, optConfigId])
+  }, [charList, excludedLocations, onChange])
 
   // `total` shouldn't rely on `locList.length` because it gets filtered
   const total = locListLength
-  const useTot = total - excludedLocations.length
+  const useTot =
+    total -
+    excludedLocations.filter((location) => !ownLocations.includes(location))
+      .length
   const totalStr = useTot === total ? useTot : `${useTot}/${total}`
 
   return (

@@ -110,7 +110,10 @@ export function createTeamEvaluator(
   for (const { minimum } of constraints)
     if (!Number.isFinite(minimum))
       throw new Error('Non-finite constraint minimum')
-  const filters = createTeamArtifactFilters(internalMembers)
+  const filters = createTeamArtifactFilters(
+    internalMembers.map(({ characterKey }) => characterKey),
+    database.teams.getArtifactFilters(teamId)
+  )
   const members = internalMembers.map(({ teamCharId, characterKey }) => ({
     teamCharId,
     characterKey,

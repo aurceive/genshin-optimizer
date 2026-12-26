@@ -1,47 +1,44 @@
 import type { CharacterKey } from '@genshin-optimizer/gi/consts'
 import { charKeyToLocCharKey } from '@genshin-optimizer/gi/consts'
-import type { ICachedArtifact, OptConfig } from '@genshin-optimizer/gi/db'
-
-type ArtifactFilterConfig = Pick<
+import type {
+  ICachedArtifact,
   OptConfig,
-  | 'levelLow'
-  | 'levelHigh'
-  | 'mainStatKeys'
-  | 'artExclusion'
-  | 'useExcludedArts'
-  | 'excludedLocations'
->
+  TeamArtifactFilters,
+} from '@genshin-optimizer/gi/db'
+
 type Artifact = Pick<
   ICachedArtifact,
   'id' | 'slotKey' | 'level' | 'mainStatKey' | 'location'
 >
-type TeamMember = { characterKey: CharacterKey; config: ArtifactFilterConfig }
 
-export function createTeamArtifactFilters(members: TeamMember[]) {
-  const teamLocations = new Set(
-    members.map(({ characterKey }) => charKeyToLocCharKey(characterKey))
-  )
+/**
+ * Which artifacts a member may use: the team's filters and the member's main
+ * stats. The other filters of the member are of the single optimizer only.
+ */
+export function createTeamArtifactFilters(
+  characters: readonly CharacterKey[],
+  shared: TeamArtifactFilters
+) {
+  const { levelLow, levelHigh } = shared
+  const teamLocations = new Set(characters.map(charKeyToLocCharKey))
   const excludedArtifacts = new Set(
-    members.flatMap(({ config }) =>
-      config.useExcludedArts ? [] : config.artExclusion
-    )
+    shared.useExcludedArts ? [] : shared.artExclusion
   )
   const excludedLocations = new Set(
-    members.flatMap(({ config }) =>
-      config.excludedLocations.filter(
-        (location) => !teamLocations.has(location)
-      )
-    )
+    shared.excludedLocations.filter((location) => !teamLocations.has(location))
   )
 
-  function violations(artifact: Artifact, config: ArtifactFilterConfig) {
+  function violations(
+    artifact: Artifact,
+    config: Pick<OptConfig, 'mainStatKeys'>
+  ) {
     const reasons: (
       | 'level'
       | 'mainStat'
       | 'excludedArtifact'
       | 'excludedLocation'
     )[] = []
-    if (artifact.level < config.levelLow || artifact.level > config.levelHigh)
+    if (artifact.level < levelLow || artifact.level > levelHigh)
       reasons.push('level')
     if (
       artifact.slotKey === 'sands' ||
@@ -57,5 +54,5 @@ export function createTeamArtifactFilters(members: TeamMember[]) {
     return reasons
   }
 
-  return { excludedArtifacts, excludedLocations, violations }
+  return { violations }
 }
