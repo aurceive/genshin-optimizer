@@ -5,6 +5,7 @@ import {
   max,
   min,
   prod,
+  softGoal,
   sum,
   threshold,
 } from '@genshin-optimizer/gi/wr'
@@ -17,7 +18,8 @@ import {
  *   the character key from the custom target name);
  * - numbers, `+ - * /`, unary `-`, parentheses;
  * - functions `min(...)`, `max(...)`, `avg(...)`, `clamp(lo, hi, x)`,
- *   `sum_fraction(a, b)` = a / (a + b), and
+ *   `sum_fraction(a, b)` = a / (a + b),
+ *   `soft_goal(x, goal, below = 1, above = 4)`, see `softGoal`, and
  *   `threshold(x, t, pass, fail)` = x >= t ? pass : fail;
  * - an empty expression is 0.
  *
@@ -40,6 +42,7 @@ export const teamFunctions = {
   avg: { min: 1, max: Number.POSITIVE_INFINITY },
   clamp: { min: 3, max: 3 },
   sum_fraction: { min: 2, max: 2 },
+  soft_goal: { min: 2, max: 4 },
   threshold: { min: 4, max: 4 },
 } as const
 export type TeamFunction = keyof typeof teamFunctions
@@ -215,6 +218,16 @@ export function evaluateTeamExpression(
             return Math.min(args[1], Math.max(args[0], args[2]))
           case 'sum_fraction':
             return args[0] / (args[0] + args[1])
+          case 'soft_goal': {
+            const [x, goal, below = 1, above = 4] = args
+            const over = x / goal - 1
+            const bend = (y: number, a: number) => y / (1 + a * y)
+            return (
+              1 +
+              bend(Math.max(Math.min(over, 0), -1 / (1 + below)), below) +
+              bend(Math.max(over, 0), above)
+            )
+          }
           case 'threshold':
             return args[0] >= args[1] ? args[2] : args[3]
         }
@@ -265,6 +278,8 @@ export function teamExpressionNode(
             return min(args[1], max(args[0], args[2]))
           case 'sum_fraction':
             return frac(args[0], args[1])
+          case 'soft_goal':
+            return softGoal(args[0], args[1], args[2], args[3])
           case 'threshold':
             return threshold(args[0], args[1], args[2], args[3])
         }

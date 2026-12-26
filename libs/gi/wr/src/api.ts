@@ -41,6 +41,7 @@ import {
   none,
   percent,
   prod,
+  softGoal,
   sum,
 } from './utils'
 
@@ -550,6 +551,10 @@ function parseCustomExpression(
   }
   if (currentOperation === 'sum_fraction') {
     return frac(parsedParts[0], parsedParts[1])
+  }
+  if (currentOperation === 'soft_goal') {
+    const [x, goal, below, above] = parsedParts
+    return softGoal(x, goal, below, above)
   }
   return ((_: never) => {
     throw new Error(`Unexpected operation ${currentOperation}`)

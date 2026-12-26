@@ -45,6 +45,30 @@ describe('team expressions', () => {
     ).toBe(1 + 3 + 0.25)
   })
 
+  it('has a smooth factor for a stat with a goal', () => {
+    const at = (x: number, rest = '') => {
+      const e = parseTeamExpression(`soft_goal(${x}, 1.8${rest})`)
+      const value = evaluateTeamExpression(e, () => Number.NaN)
+      const [node] = optimize([teamExpressionNode(e, () => constant(0))], {})
+      expect((node as { value: number }).value).toBeCloseTo(value, 12)
+      return value
+    }
+    expect(at(1.8)).toBe(1)
+    // the same price of 1% on both sides of the goal, so there is no break
+    expect(at(1.8 * 0.99)).toBeCloseTo(0.99, 3)
+    expect(at(1.8 * 1.01)).toBeCloseTo(1.01, 3)
+    // 1 - 0.2 / 0.8 and 1 + 0.2 / 1.8
+    expect(at(1.8 * 0.8)).toBeCloseTo(0.75, 12)
+    expect(at(1.8 * 1.2)).toBeCloseTo(1 + 0.2 / 1.8, 12)
+    expect(at(0.5)).toBe(0)
+    expect(at(1e6)).toBeCloseTo(1.25, 4)
+    // 0 makes a side straight, more bends it more
+    expect(at(1.8 * 0.8, ', 0, 0')).toBeCloseTo(0.8, 12)
+    expect(at(1.8 * 1.2, ', 0, 0')).toBeCloseTo(1.2, 12)
+    expect(at(1.8 * 0.8, ', 2')).toBeLessThan(0.75)
+    expect(at(1.8 * 1.2, ', 1, 8')).toBeLessThan(at(1.8 * 1.2))
+  })
+
   it('takes an empty expression for 0', () => {
     for (const text of ['', ' \n'])
       expect(parseTeamExpression(text)).toEqual({ type: 'const', value: 0 })
