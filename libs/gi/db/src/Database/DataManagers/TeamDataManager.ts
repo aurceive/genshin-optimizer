@@ -26,6 +26,8 @@ import {
   type TeamArtifactFilters,
   teamArtifactFiltersSchema,
 } from './OptConfigDataManager'
+import type { TeamRotation } from './TeamRotation'
+import { validateTeamRotations } from './TeamRotation'
 import type { ICachedWeapon } from './WeaponDataManager'
 import { defaultInitialWeapon } from './WeaponDataManager'
 
@@ -58,6 +60,8 @@ export interface Team {
   loadoutData: Array<LoadoutDatum | undefined>
   /** Team-level targets: expressions over the members' custom targets. */
   teamTargets?: TeamMultiTarget[]
+  /** What the team targets can take the damage of, by name. */
+  teamRotations?: TeamRotation[]
   /** What the team optimizer searches for. */
   teamOptimize?: TeamOptimizeSettings
   lastEdit: number
@@ -199,6 +203,7 @@ export class TeamDataManager extends DataManager<
       conditional,
       loadoutData,
       teamTargets,
+      teamRotations,
       teamOptimize,
       lastEdit,
     } = obj as Team
@@ -321,6 +326,7 @@ export class TeamDataManager extends DataManager<
     )
 
     teamOptimize = validateTeamOptimize(teamOptimize, this.database)
+    teamRotations = validateTeamRotations(teamRotations)
 
     return {
       name,
@@ -329,6 +335,7 @@ export class TeamDataManager extends DataManager<
       conditional,
       loadoutData,
       teamTargets,
+      ...(teamRotations.length && { teamRotations }),
       ...(teamOptimize && { teamOptimize }),
       lastEdit,
     }

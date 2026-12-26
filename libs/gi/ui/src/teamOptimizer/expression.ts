@@ -15,7 +15,8 @@ import {
  *
  * Syntax:
  * - a member target is `[Character: target name]` (the first `:` separates
- *   the character key from the custom target name);
+ *   the character key from the custom target name), or
+ *   `[Team: name]` for the damage of a rotation of the team;
  * - numbers, `+ - * /`, unary `-`, parentheses;
  * - functions `min(...)`, `max(...)`, `avg(...)`, `clamp(lo, hi, x)`,
  *   `sum_fraction(a, b)` = a / (a + b),

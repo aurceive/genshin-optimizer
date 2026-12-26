@@ -110,6 +110,12 @@ import type {
   TeamOptResult,
   TeamTargetSpec,
 } from './TeamOptResultDataManager'
+import type {
+  RotationBuffState,
+  RotationMoment,
+  TeamRotation,
+} from './TeamRotation'
+import { rotationName } from './TeamRotation'
 import type { ICachedWeapon } from './WeaponDataManager'
 import {
   defaultInitialWeapon,
@@ -162,6 +168,8 @@ export type {
   PandoTeamConditional,
   PandoTeammateMember,
   PandoTeammates,
+  RotationBuffState,
+  RotationMoment,
   StatFilterSetting,
   StatFilters,
   TeamArtifactFilters,
@@ -172,6 +180,7 @@ export type {
   TeamOptimizeConstraint,
   TeamOptimizeSettings,
   TeamOptResult,
+  TeamRotation,
   TeamTargetRef,
   TeamTargetSpec,
   UnitAddress,
@@ -208,6 +217,7 @@ export {
   pandoStatFilterStatKeys,
   pandoStatFilterStatQtKeys,
   pandoTeammateMembers,
+  rotationName,
   OperationSpecs,
   targetListToExpression,
   pandoTeamSrcKeys,

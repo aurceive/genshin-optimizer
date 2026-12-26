@@ -24,7 +24,14 @@ import {
 import { useDeferredValue, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { useTranslation } from 'react-i18next'
+import ImportRotationButton from './ImportRotationButton'
 import { insertIntoExpression } from './insertIntoExpression'
+import {
+  removeRotation,
+  rotationHits,
+  rotationRef,
+  uniqueName,
+} from './rotations'
 import { renameTeamTarget } from './targets'
 
 const functionSnippets = [
@@ -36,14 +43,6 @@ const functionSnippets = [
   'sum_fraction(a, b)',
   'soft_goal(x, goal)',
 ]
-
-/** `name`, or `name 2` and so on if another team target has it. */
-function uniqueName(name: string, others: readonly TeamMultiTarget[]) {
-  let unique = name
-  for (let i = 2; others.some((other) => other.name === unique); i++)
-    unique = `${name} ${i}`
-  return unique
-}
 
 /**
  * Editor of team-level targets: named expressions over the members' custom
@@ -62,6 +61,7 @@ export default function TeamTargetsCard({
   // The team object does not change when a member's targets are edited.
   const teamChars = useDataManagerValues(database.teamChars)
   const targets = team?.teamTargets ?? []
+  const rotations = team?.teamRotations ?? []
   const members = useMemo(
     () => (team ? teamMemberTargets(database, teamId) : []),
     [database, team, teamChars, teamId]
@@ -91,6 +91,7 @@ export default function TeamTargetsCard({
         <Typography sx={{ fontWeight: 'bold', flexGrow: 1 }}>
           {t('teamOptimizer.teamTargets.title')}
         </Typography>
+        <ImportRotationButton teamId={teamId} disabled={disabled} />
         <Button
           size="small"
           color="info"
@@ -136,6 +137,45 @@ export default function TeamTargetsCard({
             onDelete={() => save(targets.filter((_, i) => i !== index))}
           />
         ))}
+        {!!rotations.length && (
+          <Box>
+            <Typography variant="body2" color="text.secondary">
+              {t('teamOptimizer.rotation.list')}
+            </Typography>
+            {rotations.map((rotation) => (
+              <Box
+                key={rotation.name}
+                sx={{ display: 'flex', gap: 1, alignItems: 'center' }}
+              >
+                <Typography sx={{ flexGrow: 1, overflowWrap: 'anywhere' }}>
+                  {rotation.name}
+                </Typography>
+                <Typography variant="body2" color="text.secondary">
+                  {rotation.time !== undefined &&
+                    `${t('teamOptimizer.rotation.seconds', {
+                      time: rotation.time,
+                    })}, `}
+                  {t('teamOptimizer.rotation.hits', {
+                    hits: rotationHits(rotation).toLocaleString(undefined, {
+                      maximumFractionDigits: 2,
+                    }),
+                  })}
+                </Typography>
+                <IconButton
+                  size="small"
+                  color="error"
+                  disabled={disabled}
+                  title={t('teamOptimizer.rotation.remove')}
+                  onClick={() =>
+                    removeRotation(database, teamId, rotation.name)
+                  }
+                >
+                  <DeleteForeverIcon />
+                </IconButton>
+              </Box>
+            ))}
+          </Box>
+        )}
       </CardContent>
     </CardThemed>
   )
@@ -296,6 +336,14 @@ function TeamTargetRow({
             />
           ))
         )}
+        {team?.teamRotations?.map(({ name }) => (
+          <Chip
+            key={rotationRef(name)}
+            {...chipProps}
+            label={`${t('teamOptimizer.teamTargetLabel')}: ${name}`}
+            onClick={() => insert(rotationRef(name))}
+          />
+        ))}
         {functionSnippets.map((snippet) => (
           <Chip
             key={snippet}

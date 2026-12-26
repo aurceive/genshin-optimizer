@@ -10,11 +10,22 @@ import type {
   TeamTargetSpec,
 } from '@genshin-optimizer/gi/db'
 import type { Data, NumNode, OptNode } from '@genshin-optimizer/gi/wr'
-import { dataObjForArtifact, dynRead, optimize } from '@genshin-optimizer/gi/wr'
+import {
+  dataObjForArtifact,
+  dynRead,
+  optimize,
+  sum,
+} from '@genshin-optimizer/gi/wr'
 import { getTeamDataCalc } from '../hooks/useTeamData'
 import { teamExpressionNode } from './expression'
+import { findRotation, rotationParts } from './rotation'
 import { hasStatMinimums, memberStatMinimums } from './statMinimums'
-import { resolveTeamTargetSpec, type TeamTarget } from './target'
+import {
+  resolveTeamRef,
+  resolveTeamTargetSpec,
+  type TeamTarget,
+  teamTargetKey,
+} from './target'
 
 const statKeys = [...new Set([...allMainStatKeys, ...allSubstatKeys])]
 
@@ -84,21 +95,22 @@ export function compileTeamTargets(
     characterKey: database.teamChars.get(loadout!.teamCharId)!.key as string,
   }))
   const leafNodes = new Map<string, OptNode>()
-  const leafNode = ({ teamCharId, customTarget }: TeamTarget): OptNode => {
-    const key = JSON.stringify([teamCharId, customTarget])
+  const leafNode = (target: TeamTarget): OptNode => {
+    const key = teamTargetKey(target)
     if (!leafNodes.has(key))
-      leafNodes.set(key, compileMemberTarget(teamCharId, customTarget))
+      leafNodes.set(
+        key,
+        'rotation' in target
+          ? compileRotation(target.rotation)
+          : compileMemberTarget(target.teamCharId, target.customTarget)
+      )
     return leafNodes.get(key)!
   }
   const nodes = targets.map((spec) => {
     const { leaves, expression } = resolveTeamTargetSpec(spec, members)
     if (!expression) return leafNode(leaves[0])
     const node = teamExpressionNode(expression, (character, customTarget) =>
-      leafNode({
-        teamCharId: members.find((m) => m.characterKey === character)!
-          .teamCharId,
-        customTarget,
-      })
+      leafNode(resolveTeamRef(character, customTarget, members))
     )
     const [opt] = optimize([node], {}, ({ path: [p] }) => p !== 'dyn')
     return opt
@@ -126,6 +138,11 @@ export function compileTeamTargets(
   function fold(node: NumNode, data: Data) {
     const [opt] = optimize([node], data, ({ path: [p] }) => p !== 'dyn')
     return opt
+  }
+  function compileRotation(name: string): OptNode {
+    const rotation = findRotation(database, teamId, name)
+    const parts = rotationParts(database, teamId, rotation, override)
+    return sum(...parts.map(({ node, calc }) => fold(node, calc.data[0])))
   }
   function compileMemberTarget(teamCharId: string, customTarget: string) {
     const member = database.teamChars.get(teamCharId)!

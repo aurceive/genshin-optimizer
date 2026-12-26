@@ -157,4 +157,43 @@ describe('team optimizer results', () => {
       levelHigh: 4,
     })
   })
+
+  test('rotations are stored with the team', () => {
+    const buff = {
+      owner: 'Mitya' as const,
+      path: ['Mitya', 'a1Beacons'] as [string, string],
+      value: '1',
+    }
+    const target = {
+      weight: 0.5,
+      path: ['burst', 'skillDmg'],
+      hitMode: 'avgHit' as const,
+      bonusStats: {},
+      description: '',
+    }
+    const rotation = {
+      name: 'main',
+      time: 20,
+      buffs: [buff],
+      moments: [
+        { buffs: [0], hits: [{ character: 'Mitya' as const, target }] },
+      ],
+    }
+    database.teams.set(teamId, {
+      teamRotations: [
+        rotation,
+        { ...rotation, time: 10 },
+        { ...rotation, name: '  [a: b]  ' },
+        { ...rotation, name: 'bad buff', buffs: [] },
+        { ...rotation, name: '[]' },
+      ],
+    })
+    database = new ArtCharDatabase(1, storage)
+    expect(database.teams.get(teamId)!.teamRotations).toEqual([
+      rotation,
+      { ...rotation, name: 'a: b' },
+    ])
+    database.teams.set(teamId, { teamRotations: [] })
+    expect(database.teams.get(teamId)).not.toHaveProperty('teamRotations')
+  })
 })
