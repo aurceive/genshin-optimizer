@@ -10,7 +10,11 @@ import {
 } from '@genshin-optimizer/gi/wr'
 import { compileIntervalTargets } from './bounds.js'
 import { evaluate, random } from './formula.test-util.js'
-import { createScoreForms, createSeparable } from './separable.js'
+import {
+  createScoreForms,
+  createSeparable,
+  exponentChoices,
+} from './separable.js'
 
 const MEMBERS = 3
 const OUTPUTS = 4
@@ -87,11 +91,16 @@ describe('bounds that fall apart by member', () => {
         )
       const reference = point()
       const value = exactly(reference)
-      const separable = separate(reference, value)
+      const choices = exponentChoices(MEMBERS)
+      const separable = separate(
+        reference,
+        value,
+        choices[round % choices.length]
+      )
       if (!separable) continue
       const boundOf = (outputs: number[][]) =>
         separable.members.reduce(
-          (x, { score }, m) => x * score(outputs[m]) ** separable.power,
+          (x, { score, power }, m) => x * score(outputs[m]) ** power,
           separable.value
         )
       if (reference.flat().every((x) => x > 0)) {
@@ -116,6 +125,17 @@ describe('bounds that fall apart by member', () => {
     }
     expect(checked).toBeGreaterThan(5000)
     expect(tight).toBeGreaterThan(20)
+  })
+
+  it('knows exponents whose reciprocals add up to 1', () => {
+    expect(exponentChoices(1)).toEqual([[1]])
+    expect(exponentChoices(2)).toEqual([[2, 2]])
+    const choices = exponentChoices(4)
+    expect(choices[0]).toEqual([4, 4, 4, 4])
+    expect(choices).toContainEqual([3, 6, 3, 6])
+    for (const list of choices)
+      expect(list.reduce((sum, x) => sum + 1 / x, 0)).toBeCloseTo(1, 12)
+    expect(new Set(choices.map(String)).size).toBe(choices.length)
   })
 
   it('has linear bounds of the logarithm of a score', () => {

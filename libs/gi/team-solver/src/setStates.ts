@@ -8,6 +8,7 @@ import type { Team } from './problem.js'
 import {
   createScoreForms,
   createSeparable,
+  exponentChoices,
   type MemberScore,
   type Separable,
 } from './separable.js'
@@ -25,6 +26,8 @@ export type SetState = {
   reference: number[][]
   /** ... and their objective. */
   value: number
+  /** Of the members, see `Separable`. */
+  exponents: number[]
   /**
    * The greatest `shareOf` of each member's builds, as soon as it is known. The
    * objective of any team is at most `value` times these.
@@ -194,7 +197,6 @@ export function createSetStates(context: StateContext) {
     m: number,
     bonuses: string,
     member: MemberScore,
-    power: number,
     /** What the bound of a score says about what is looked for. */
     worth: (score: number) => number
   ): StateGoal {
@@ -206,7 +208,7 @@ export function createSetStates(context: StateContext) {
       linear: {
         targets: 1,
         stride: model.inputCount + 1,
-        forms: formsFor(m)(member, Math.round(1 / power)),
+        forms: formsFor(m)(member, Math.round(1 / member.power)),
         limit: ([score]) => worth(score),
       },
     }
@@ -243,10 +245,11 @@ export function createSetStates(context: StateContext) {
 
   /** The last state that was looked at: threads get one in many parts. */
   let latest: { key: string; separable: Separable } | undefined
-  function separableOf({ bonuses, value, reference }: SetState): Separable {
-    const key = JSON.stringify([bonuses, value, reference])
+  function separableOf(state: SetState): Separable {
+    const { bonuses, value, reference, exponents } = state
+    const key = JSON.stringify([bonuses, value, reference, exponents])
     if (latest?.key !== key)
-      latest = { key, separable: separate(reference, value)! }
+      latest = { key, separable: separate(reference, value, exponents)! }
     return latest.separable
   }
 
@@ -276,6 +279,21 @@ export function createSetStates(context: StateContext) {
     .reduce((a, b) => (sizeOf(b) > sizeOf(a) ? b : a))
 
   const itself = (score: number) => score
+  const boundOf = ({ value, tops }: SetState) =>
+    tops.reduce((x, top) => x * top, value)
+  /** The state with the tops of all members but the largest. */
+  function withTops(state: SetState): SetState {
+    const { members } = separableOf(state)
+    const tops: number[] = []
+    for (const [m, member] of members.entries()) {
+      if (m === largest) continue
+      const goal = goalOf(m, state.bonuses[m], member, itself)
+      const floor = member.score(state.reference[m])
+      const { top } = best(m, goal, floor, [TOP_BEAM, undefined])
+      tops[m] = top ** member.power
+    }
+    return { ...state, tops }
+  }
   return {
     choices(): SetChoice[] {
       let result: string[][] = [[]]
@@ -305,8 +323,7 @@ export function createSetStates(context: StateContext) {
           const goal = goalOf(
             m,
             bonuses[m],
-            { ...members[m], score: gain },
-            1,
+            { ...members[m], score: gain, power: 1 },
             itself
           )
           const floor = team[m]
@@ -332,55 +349,82 @@ export function createSetStates(context: StateContext) {
         team,
         reference,
         value: context.valueOf(reference),
+        exponents: exponentChoices(outputs.length)[0],
         tops: [],
       }
     },
 
     /** The member with the most artifacts, whose top would take long. */
     largest,
-    /** The state with the tops of all members but the largest. */
-    withTops(state: SetState): SetState {
-      const { power, members } = separableOf(state)
-      const tops: number[] = []
-      for (const [m, member] of members.entries()) {
-        if (m === largest) continue
-        const goal = goalOf(m, state.bonuses[m], member, power, itself)
-        const floor = member.score(state.reference[m])
-        const { top } = best(m, goal, floor, [TOP_BEAM, undefined])
-        tops[m] = top ** power
+    withTops,
+    /** The same with the exponents that seem to give the lowest bound. */
+    tightened(state: SetState): SetState {
+      const { bonuses, reference, value } = state
+      const tops = outputs.map(() => new Map<number, number>())
+      /** About the greatest share of the member's builds. */
+      function topOf(m: number, exponent: number) {
+        let top = tops[m].get(exponent)
+        if (top === undefined) {
+          // the others' exponents do not matter to the member
+          const { members } = separate(
+            reference,
+            value,
+            outputs.map(() => exponent)
+          )!
+          const goal = goalOf(m, bonuses[m], members[m], itself)
+          const floor = members[m].score(reference[m])
+          top =
+            best(m, goal, floor, [REFERENCE_BEAM], true).top ** (1 / exponent)
+          tops[m].set(exponent, top)
+        }
+        return top
       }
-      return { ...state, tops }
+      const choices = exponentChoices(outputs.length)
+      state.exponents.forEach((exponent, m) => {
+        if (m !== largest) tops[m].set(exponent, state.tops[m])
+      })
+      const looked = new Set([state.exponents])
+      let result = state
+      const boundWith = (exponents: number[]) =>
+        exponents.reduce((x, exponent, m) => x * topOf(m, exponent), 1)
+      for (;;) {
+        const exponents = choices.reduce((a, b) =>
+          boundWith(b) < boundWith(a) ? b : a
+        )
+        // what looks best now has been looked at, with its real tops
+        if ([...looked].some((x) => x.join() === exponents.join()))
+          return result
+        looked.add(exponents)
+        const next = withTops({ ...state, exponents })
+        next.tops.forEach((top, m) => {
+          tops[m].set(exponents[m], top)
+        })
+        if (boundOf(next) < boundOf(result)) result = next
+      }
     },
 
     /** No team of the state exceeds this, if all tops are known. */
-    boundOf: ({ value, tops }: SetState) =>
-      tops.reduce((x, top) => x * top, value),
+    boundOf,
 
     /** How much a member with this score leaves possible for the objective. */
     worthOf(state: SetState, m: number) {
-      const { value, power } = separableOf(state)
+      const { value, members } = separableOf(state)
       // a top that is unknown is the reference's
       const rest = state.tops.reduce(
         (x, top, i) => (i === m ? x : x * top),
         value
       )
-      return (score: number) => rest * score ** power
+      return (score: number) => rest * score ** members[m].power
     },
     /** What the member's builds have to do with the bound of its teams. */
     goalOf(state: SetState, m: number): StateGoal {
-      const { power, members } = separableOf(state)
-      return goalOf(
-        m,
-        state.bonuses[m],
-        members[m],
-        power,
-        this.worthOf(state, m)
-      )
+      const { members } = separableOf(state)
+      return goalOf(m, state.bonuses[m], members[m], this.worthOf(state, m))
     },
     /** The part of a member's build in the bound of a team, times `value`. */
     shareOf(state: SetState, m: number) {
-      const { power, members } = separableOf(state)
-      return (outputs: ArrayLike<number>) => members[m].score(outputs) ** power
+      const { score, power } = separableOf(state).members[m]
+      return (outputs: ArrayLike<number>) => score(outputs) ** power
     },
   }
 }
