@@ -1,0 +1,251 @@
+{
+  "searchLabel": {
+    "char": "Characters",
+    "team": "Team Name"
+  },
+  "addTeamBtn": "Add Team",
+  "importTeamBtn": "Import Team",
+  "importForm": {
+    "title": "Import Team",
+    "desc": "Import a team in JSON form below.",
+    "label": "JSON Data",
+    "placeholder": "Paste your Team JSON here",
+    "importBtn": "Import",
+    "error": {
+      "verifi": "Data verification failed.",
+      "import": "Data Import failed.",
+      "multiOpt": "The data you have imported is a Multi-Opt, and not a Team. Please navigate to the desired Team + Character to import the Multi-Opt"
+    }
+  },
+  "teamDelModal": {
+    "teamName": "Delete Team:",
+    "alert": "Removing the team will remove: resonance buffs, and enemy configs stored in the team. Loadouts that are only in this team are also selected by default for deletion.",
+    "delBtn": "Delete",
+    "onlyCrrTeam": "Only in current team",
+    "usingMltTeams": "In {{count}} teams"
+  },
+  "teamSettings": {
+    "tab": {
+      "team": "Team Settings",
+      "char": "Character {{count}}",
+      "optimize": "Team Optimization"
+    },
+    "alert": {
+      "desc": "<strong>Teams</strong> are a container for 4 character loadouts. It provides a way for characters to apply team buffs, and configuration of enemy stats. Loadouts can be shared between teams.",
+      "first": "The first character in the team receives any \"active on-field character\" buffs, and cannot be empty."
+    },
+    "title": "Team Members",
+    "exportBtn": "Export Team",
+    "dupBtn": "Duplicate Team",
+    "deleteBtn": "Delete Team",
+    "addCharBtn": "Add Character",
+    "toFieldBtn": "To Field",
+    "onFieldBtn": "On-field Character"
+  },
+  "exportModal": {
+    "msg": "Copied team data to clipboard.",
+    "title": "Team Export",
+    "alert": "Export the team data to be imported by another user. All the team and loadout data (bonus stats, enemy config, optimize config) are exported. All exported non-TC builds are converted to TC builds.",
+    "selAll": "Select All",
+    "unselAll": "Unselect All",
+    "export": "Export",
+    "target": "Optimization Target:",
+    "mTargets": "Mtargets to Export",
+    "builds": "Builds to Export",
+    "equipped": "Equipped Build",
+    "tcBadge": "TC Build"
+  },
+  "enemyEditor": {
+    "enemyLevel": "Enemy ",
+    "defIgn": "DEF Ignore {{value}}%",
+    "defRed": "DEF Red. {{value}}%",
+    "announceBtn": "To get the specific resistance values of enemies, please visit the wiki.",
+    "note": "Note: Genshin Impact halves resistance shred values below 0%. For the sake of calculations enter the RAW value and GO will do the rest. (e.g. 10% - 20% = -10%)",
+    "immunity": "Immunity"
+  },
+  "teamComponents": {
+    "teamBuffs": "Received Team Buffs",
+    "tcBadge": "TC Build"
+  },
+  "buildInfo": {
+    "editorTitle": "Build Management",
+    "equipped": "This is the build currently equipped to your character, this represents in-game equipment and is persistent outside of the Loadout.",
+    "build": "A <strong>Build</strong> is comprised of a weapon and 5 artifacts.",
+    "tcbuild": "A <strong>Theorycraft Build</strong> allows defining a build by raw stats."
+  },
+  "buildTcCharOverride": {
+    "tip": "Set a specific level, constellation, ascension, or talent level for this TC build, that is different from the base character",
+    "btn": "Override Character Data for This TC build"
+  },
+  "team": {
+    "editNameDesc": "Edit Team Name & Description",
+    "name": "Team Name",
+    "desc": "Team Description"
+  },
+  "teamOptimizer": {
+    "description": "Finds the artifacts of all members at once, so that team buffs count. It builds from the inventory, not from the equipped builds, and keeps each loadout’s weapon.",
+    "input": {
+      "emptySlot": "no artifact of some slot passes their filters, so no team can be built.",
+      "statMinimums": "Minimum stats: {{count}}",
+      "pool_one": "{{count}} artifact in the search",
+      "pool_other": "{{count}} artifacts in the search"
+    },
+    "assumedLevel": {
+      "title": "Assumed artifact level",
+      "tooltip": "The main stat of every artifact counts as at least that of this level; substats do not change. This applies to the whole team instead of the same setting of each character. For artifacts of a low level to be searched, widen the level filter of the team.",
+      "raised": "Raised to Lv. {{level}}: {{artifacts}}",
+      "result": "The main stats of the artifacts count as at least Lv. {{level}}"
+    },
+    "filters": {
+      "title": "Artifact filters",
+      "tooltip": "These filters are for the whole team. The level filters, excluded artifacts and allowed characters of the members’ own optimizers do not count here, and these do not count there. The list of characters does not limit what the members themselves wear.",
+      "level": "Artifact level",
+      "excludeTooltip": "The team search does not use these artifacts for any member.",
+      "excludeAdd": "Add artifacts to the team’s exclusion list",
+      "excludeSelect": "Select artifacts to exclude from the team search"
+    },
+    "constraints": {
+      "title": "Team minimums",
+      "tooltip": "What a team must reach besides the target. The minimum stats of single members are in their settings.",
+      "remove": "Remove the minimum"
+    },
+    "noTargets": "Add a custom multi-target to a member (the button on their card) to have something to optimize.",
+    "missingTarget": "This target no longer exists. Choose another one.",
+    "teamTargetLabel": "Team",
+    "stopOther": "Stop the search of another team",
+    "finished": "The team search has finished.",
+    "more": "More",
+    "exportProblem": "Export the problem for debugging",
+    "history": "Saved searches",
+    "deleteRun": "Delete this saved search",
+    "elapsed": "Time",
+    "stoppedEarly": "The search was stopped before it found a team.",
+    "bestSoFar": "Best so far: {{value}}",
+    "historyBest": "Best team so far",
+    "historyLimit": "Limit: no team exceeds it",
+    "historyNoLimit": "The limit is not known yet",
+    "sinceImproved": "since then",
+    "stage": {
+      "minima": "Checking whether the minimums can be reached",
+      "draft": "Looking for a good team to start with",
+      "states": "Comparing set bonuses",
+      "ranges": "Finding what the builds can reach at most",
+      "builds": "Going through all promising builds",
+      "conflicts": "Sorting out teams whose members need the same artifact",
+      "count": "{{done}} of {{total}}"
+    },
+    "limit": "No team can exceed {{value}}",
+    "status": {
+      "preparing": "Preparing the search…",
+      "searching": "Searching…",
+      "plotting": "Best team found, drawing the chart…",
+      "stopping": "Stopping…",
+      "proven": "Finished: no team is better.",
+      "noTeam": "Finished: no team fits these settings.",
+      "failed": "Failed",
+      "unproven": "Finished: this is the best team found, but it could not be proven.",
+      "stopped": "Stopped"
+    },
+    "result": {
+      "best": "Best team",
+      "bestFound": "Best team found",
+      "proven": "Proven",
+      "notProven": "Not proven",
+      "current": "now: {{value}}",
+      "save": "Save as builds",
+      "equip": "Equip",
+      "cancel": "Cancel",
+      "missingArtifacts": "Some artifacts of this result no longer exist in the database.",
+      "changed_zero": "No artifact changes",
+      "changed_one": "{{count}} artifact changes",
+      "changed_other": "{{count}} artifacts change",
+      "takenFrom": "Taken from:",
+      "buildName": "Build name",
+      "selectSaved": "Use the new builds in this team",
+      "saved": "Saved the builds “{{name}}”.",
+      "equipDescription_one": "{{count}} artifact will move to a member. Each member also gets the weapon of their loadout.",
+      "equipDescription_other": "{{count}} artifacts will move to the members. Each member also gets the weapon of their loadout.",
+      "keepCurrent": "First save what the members wear now as builds",
+      "previousName": "Before team optimization {{date}}",
+      "selectEquipped": "Use the equipped builds in this team",
+      "equipped": "The team is equipped.",
+      "outdated": "Outdated",
+      "outdatedHint": "Members’ settings, weapons or artifacts have changed since this search. The values are recomputed for these builds; run the search again to find the best team."
+    },
+    "teamTargets": {
+      "title": "Team targets",
+      "add": "Add",
+      "remove": "Remove team target",
+      "newName": "Team target",
+      "name": "Name",
+      "expression": "Expression",
+      "value": "With current builds",
+      "empty": "Optional: combine the targets of several members, for example to maximize their sum.",
+      "help": "Combine member targets: [Character: target], [Team: rotation], numbers, + - * /, min, max, avg, clamp(lo, hi, x), sum_fraction(a, b) = a / (a + b), soft_goal(x, goal, below = 1, above = 4) is a smooth factor that is 1 at x = goal, falls ever faster below it and grows ever slower above it, threshold(x, t, pass, fail) = x >= t ? pass : fail. An empty expression is 0. A chip goes where the cursor is."
+    },
+    "rotation": {
+      "import": "Import rotation",
+      "title": "Import a rotation",
+      "description": "Paste the attacks exported from Stellar Optimizer (“Export attacks” in its team optimizer) or open them as a file. The rotation becomes a team target: every hit is calculated with the buffs and the character on the field that it has there.",
+      "label": "Exported attacks (JSON)",
+      "file": "Open a file",
+      "name": "Name",
+      "defaultName": "Rotation",
+      "invalid": "This is not a Stellar Optimizer rotation.",
+      "noAttacks": "None of its attacks can be calculated for this team.",
+      "replaces": "Replaces the rotation of the same name.",
+      "hits": "hits: {{hits}}",
+      "seconds": "{{time}} s",
+      "contexts": "combinations of buffs: {{count}}",
+      "missingCharacters": "Not in this team, left out:",
+      "unknownAttacks": "Attacks that are not in this app, left out (hits per rotation):",
+      "unknownBuffs": "Buffs that are not in this app, ignored:",
+      "otherWeapons": "The rotation counts on weapons that the members do not have here. Their buffs will not count:",
+      "simplified": "Calculated without these details of Stellar Optimizer (hits per rotation):",
+      "fixed": "The hits and buff times stay as they are in the rotation, whatever artifacts are found. Other conditional buffs are taken from the members’ settings.",
+      "confirm": "Import",
+      "cancel": "Cancel",
+      "list": "Rotations",
+      "remove": "Remove the rotation"
+    },
+    "member": {
+      "configure": "Configure",
+      "title": "Member settings",
+      "close": "Close",
+      "changeWeapon": "Change weapon",
+      "equippedWeaponHint": "This loadout uses the equipped weapon: changing it re-equips the character.",
+      "tcWeaponHint": "The weapon of a theorycraft build is set on the character’s page.",
+      "sets2": "2-piece",
+      "sets4": "4-piece",
+      "any": "any",
+      "none": "none",
+      "setsOfTotal": "{{allowed}} of {{total}}",
+      "mainStats": "Main stats",
+      "multiTargets": "Multi-targets: {{count}}"
+    },
+    "noValue": "has no value in this team. Check the target with the current builds.",
+    "curve": {
+      "title": "Chart: the target against",
+      "select": "Choose a target for the chart",
+      "reset": "No chart",
+      "tooltip": "After the best team, the search looks for the best teams with at least so much of the chosen target, at 16 values up to the most that any team reaches. This takes several times as long as the best team alone. To plot a stat such as Energy Recharge, add it to a member as a custom multi-target.",
+      "hint": "Each point is the best team with at least that much. Teams between the points may do better than the line. Click a point to see its team.",
+      "table": "Table",
+      "best": "Best teams",
+      "current": "Current builds",
+      "team": "Team of the chart",
+      "back": "Back to the best team",
+      "show": "Show team",
+      "progress": "Chart: {{done}} of {{total}} values",
+      "incomplete": "The chart is not finished: {{done}} of {{total}} values were searched.",
+      "unproven": "Some points are not proven: a better team may exist there.",
+      "maximumUnproven": "It is not proven that the chart ends here: some team may reach more.",
+      "single": "The best team also has the most of the chosen target, so there is nothing to trade."
+    }
+  },
+  "loadout": {
+    "edit": "Edit Loadout",
+    "name": "Loadout Name",
+    "desc": "Loadout Description"
+  }
+}
