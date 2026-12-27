@@ -11,12 +11,15 @@ import { dynRead, prod, sum } from '@genshin-optimizer/gi/wr'
  * `outputKey(member, i)` in their place. Substituting the outputs into `joint`
  * gives the targets back up to floating-point rounding, since only terms of
  * sums and products are regrouped. Constant terms and factors stay in `joint`,
- * so multiples of one number are one output.
+ * so multiples of one number are one output. The exception is where a part
+ * without them may be negative, such as what a soft goal adds to 1: factors that
+ * keep their sign have better bounds, so such an expression is one output.
  */
 export function splitMemberOutputs(
   roots: readonly OptNode[],
   memberOf: (key: string) => number,
-  memberCount: number
+  memberCount: number,
+  mayBeNegative: (node: OptNode) => boolean
 ): { outputs: OptNode[][]; joint: OptNode[] } {
   const NOBODY = -1
   const MIXED = -2
@@ -73,6 +76,22 @@ export function splitMemberOutputs(
       : operation === 'add'
         ? sum(...operands)
         : prod(...operands)
+  /** Whether an output would be negative at times, but not the whole node. */
+  function needsConstants(node: OptNode): boolean {
+    if (mayBeNegative(node)) return false
+    const isSplit = ({ operation }: OptNode) =>
+      operation === 'add' || operation === 'mul'
+    const parts = (node: OptNode): OptNode[] => {
+      if (!isSplit(node)) return [node]
+      const own = (node.operands as OptNode[]).filter(
+        (operand) => ownerOf(operand) >= 0
+      )
+      return own.length === 1
+        ? parts(own[0])
+        : [combine(node.operation as 'add' | 'mul', own)]
+    }
+    return isSplit(node) && parts(node).some(mayBeNegative)
+  }
   const done = new Map<OptNode, OptNode>()
   function rebuild(node: OptNode): OptNode {
     const cached = done.get(node)
@@ -81,6 +100,7 @@ export function splitMemberOutputs(
     const operands = node.operands as OptNode[]
     let result: OptNode
     if (owner === NOBODY) result = node
+    else if (owner >= 0 && needsConstants(node)) result = output(owner, node)
     else if (node.operation === 'add' || node.operation === 'mul') {
       // the part of each member, then everything else
       const parts = new Map<number, OptNode[]>()

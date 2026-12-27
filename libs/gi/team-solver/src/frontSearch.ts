@@ -13,7 +13,7 @@ import {
 } from './memberBuilds.js'
 import { outputKey, splitMemberOutputs } from './memberOutputs.js'
 import type { TeamModel } from './model.js'
-import { inputDirections } from './monotonicity.js'
+import { createAnalysis, inputDirections } from './monotonicity.js'
 import { paretoRows } from './pareto.js'
 import type { Team } from './problem.js'
 import { createSetStates, type SetChoice, type SetState } from './setStates.js'
@@ -117,7 +117,7 @@ type BuildWork = {
 /** Builds to start from with certain set bonuses, or the bounds near those. */
 type StateWork =
   | { states: 'reference'; parts: SetChoice[] }
-  | { states: 'tops'; parts: SetState[] }
+  | { states: 'tops' | 'tightened'; parts: SetState[] }
 
 /**
  * Exact search over whole builds instead of single artifacts.
@@ -147,27 +147,7 @@ export function createFrontSearch(
   if (!model.thresholdCounts) return undefined
   const { directions, keys, memberOf } = model
   const memberCount = model.pools.length
-  const { outputs, joint } = splitMemberOutputs(
-    model.targets,
-    memberOf,
-    memberCount
-  )
   const keyIndex = new Map(keys.map((key, i) => [key, i]))
-  const outputValues = outputs.map((list) =>
-    compileIntervalTargets(list, keyIndex)
-  )
-  // outputs of all members in one row, `offsets[m]` being the first of m
-  const jointKeys = outputs.flatMap((list, m) =>
-    list.map((_, i) => outputKey(m, i))
-  )
-  const total = jointKeys.length
-  const offsets = outputs.map((_, m) =>
-    outputs.slice(0, m).reduce((sum, list) => sum + list.length, 0)
-  )
-  const jointValues = compileIntervalTargets(
-    joint,
-    new Map(jointKeys.map((key, i) => [key, i]))
-  )
 
   // the box of everything that is reachable at all
   const boxLo = new Float64Array(keys.length)
@@ -190,6 +170,32 @@ export function createFrontSearch(
       }
     })
   )
+  const analyze = createAnalysis((key) => {
+    const k = keyIndex.get(key)!
+    return [boxLo[k], boxHi[k]]
+  })
+  const { outputs, joint } = splitMemberOutputs(
+    model.targets,
+    memberOf,
+    memberCount,
+    (node) => analyze(node).interval[0] < 0
+  )
+  const outputValues = outputs.map((list) =>
+    compileIntervalTargets(list, keyIndex)
+  )
+  // outputs of all members in one row, `offsets[m]` being the first of m
+  const jointKeys = outputs.flatMap((list, m) =>
+    list.map((_, i) => outputKey(m, i))
+  )
+  const total = jointKeys.length
+  const offsets = outputs.map((_, m) =>
+    outputs.slice(0, m).reduce((sum, list) => sum + list.length, 0)
+  )
+  const jointValues = compileIntervalTargets(
+    joint,
+    new Map(jointKeys.map((key, i) => [key, i]))
+  )
+
   const outLo = new Float64Array(total)
   const outHi = new Float64Array(total)
   outputValues.forEach((values, m) => {
@@ -761,11 +767,19 @@ export function createFrontSearch(
       }
       const { largest } = states
       const open: { state: SetState; search: Branches; bound: number }[] = []
-      const near = yield* workOn(
+      let near = yield* workOn(
         { states: 'tops', parts: drafts },
         2 * choices.length - drafts.length,
         2 * choices.length
       )
+      // most states are done with these bounds, others are worth better ones
+      const isOpen = (state: SetState) => states.boundOf(state) > threshold()
+      const tighter = yield* workOn(
+        { states: 'tightened', parts: near.filter(isOpen) },
+        2 * choices.length,
+        2 * choices.length
+      )
+      near = [...near.filter((state) => !isOpen(state)), ...tighter]
       near.sort((a, b) => states.boundOf(b) - states.boundOf(a))
       for (const state of near) {
         // now it is known what this member needs for a team above the record
@@ -811,7 +825,11 @@ export function createFrontSearch(
   function workOnStates(work: StateWork): SetState[] {
     return work.states === 'reference'
       ? work.parts.flatMap((choice) => states!.reference(choice) ?? [])
-      : work.parts.map((state) => states!.withTops(state))
+      : work.parts.map((state) =>
+          work.states === 'tops'
+            ? states!.withTops(state)
+            : states!.tightened(state)
+        )
   }
 
   return {

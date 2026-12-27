@@ -10,14 +10,16 @@ import { createAnalysis } from './monotonicity.js'
  * some *reference* builds, and with `w_j` for the share of that product there,
  *
  *   objective <= V * sum_j w_j * prod_m u_jm
- *             <= V * prod_m (sum_j w_j * u_jm ** n) ** (1 / n)
+ *             <= V * prod_m (sum_j w_j * u_jm ** p_m) ** (1 / p_m)
  *
- * where V is the objective of the reference builds and n the number of members
- * (Hölder's inequality). Both sides are equal at the reference, and close to it
+ * where V is the objective of the reference builds and the reciprocals of the
+ * *exponents* p_m add up to 1 (Hölder's inequality). Both sides are equal at the reference, and close to it
  * where a member's factors `u_jm` rise and fall together, as they mostly do. So
  * a member's builds can be judged by their own `score`, the sum in the
  * parentheses, no matter what the others wear, and without the slack of taking
- * the best of every stat of the others.
+ * the best of every stat of the others. The bound is the tighter the smaller
+ * the exponent, so small ones are for members whose builds differ in what they
+ * are good for, see `exponentChoices`.
  *
  * The targets become such sums once all outputs that depend on set counts only
  * are fixed, see `createSeparable`: conditions are decided then. What remains
@@ -27,10 +29,11 @@ import { createAnalysis } from './monotonicity.js'
 export type Separable = {
   /** The objective is at most `value` times every member's `score ** power`. */
   value: number
-  power: number
   members: MemberScore[]
 }
 export type MemberScore = {
+  /** The reciprocal of the member's exponent. */
+  power: number
   /** The score, or a bound of it if given the upper ends of the outputs. */
   score: (
     outputs: ArrayLike<number>,
@@ -75,10 +78,11 @@ export function createSeparable(
 
   return function separate(
     reference: readonly ArrayLike<number>[],
-    value: number
+    value: number,
+    exponents: readonly number[] = fixed.map(() => memberCount)
   ): Separable | undefined {
     try {
-      return build(reference, value)
+      return build(reference, value, exponents)
     } catch (error) {
       if (error instanceof Unsupported) return undefined
       throw error
@@ -87,7 +91,8 @@ export function createSeparable(
 
   function build(
     reference: readonly ArrayLike<number>[],
-    value: number
+    value: number,
+    exponents: readonly number[]
   ): Separable {
     if (!(value > 0)) throw new Unsupported()
     const at = ({ products }: Sum) => {
@@ -262,8 +267,9 @@ export function createSeparable(
     }
     return {
       value,
-      power: 1 / memberCount,
-      members: features.map((map) => memberScore([...map.values()])),
+      members: features.map((map, m) =>
+        memberScore([...map.values()], exponents[m])
+      ),
     }
 
     /** The sum divided by what it is at the reference. */
@@ -290,7 +296,7 @@ export function createSeparable(
     }
   }
 
-  function memberScore(features: Feature[]): MemberScore {
+  function memberScore(features: Feature[], exponent: number): MemberScore {
     // Written out it is several times faster than going through the features.
     const sums = features.map(({ weight, terms }) => {
       const sum = terms.map(({ factor, outputs }) =>
@@ -307,8 +313,32 @@ ${sums
   )
   .join('\n')}
 return t}`)()
-    return { features, score: compile(memberCount), gain: compile(1) }
+    return {
+      power: 1 / exponent,
+      features,
+      score: compile(exponent),
+      gain: compile(1),
+    }
   }
+}
+
+const EXPONENTS = [1, 2, 3, 4, 6, 12]
+/** All exponents for so many members, equal ones first. */
+export function exponentChoices(memberCount: number): number[][] {
+  const equal = Array.from({ length: memberCount }, () => memberCount)
+  const choices = [equal]
+  function choose(list: number[], rest: number) {
+    if (list.length === memberCount) {
+      if (!rest && list.some((x) => x !== memberCount)) choices.push(list)
+      return
+    }
+    // in twelfths, as their sum has to be exact
+    for (const exponent of EXPONENTS)
+      if (12 / exponent <= rest)
+        choose([...list, exponent], rest - 12 / exponent)
+  }
+  choose([], 12)
+  return choices
 }
 
 /** More products than this would make every bound slow. */
@@ -338,12 +368,12 @@ export function createScoreForms(
   const count = outputs.length
   const affine = compileAffineTargets(outputs, keyIndex, linearized, true)
 
-  /** Of the score, or of the gain if `power` is 1. */
+  /** Of the score, or of the gain if `exponent` is 1. */
   return function formsOf(
     { features, score, gain }: MemberScore,
-    power: number
+    exponent: number
   ) {
-    const worth = power === 1 ? gain : score
+    const worth = exponent === 1 ? gain : score
     const used = new Set(
       features.flatMap(({ terms }) => terms.flatMap(({ outputs }) => outputs))
     )
@@ -406,7 +436,7 @@ export function createScoreForms(
             for (let k = 0; k < size; k++) term[k] += logs[i * size + k]
           join(sum, term)
         }
-        for (let k = 0; k < size; k++) sum[k] *= power
+        for (let k = 0; k < size; k++) sum[k] *= exponent
         sum[0] += Math.log(weight)
         join(total, sum)
       }
