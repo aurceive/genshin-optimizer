@@ -30,7 +30,6 @@ import {
   CardContent,
   CardHeader,
   Divider,
-  Grid,
   TextField,
   Typography,
 } from '@mui/material'
@@ -38,6 +37,10 @@ import type { Dispatch, SetStateAction } from 'react'
 import { useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { TargetSelectorModal } from '../Tabs/TabOptimize/Components/TargetSelectorModal'
+
+// The buttons of a `fullWidth` group share the row in proportion to their width,
+// 100% each by default. Brackets and commas are narrower than operators.
+const enclosingPartSx = { width: `${100 / 3}%` }
 
 export default function AddItemsPanel({
   addItem,
@@ -122,14 +125,12 @@ export default function AddItemsPanel({
       ['addition', 'subtraction', 'multiplication', 'division'] as const
     ).map((operation) => {
       return (
-        <Grid key={operation} size={1.5}>
-          <Button
-            key={operation}
-            onClick={() => addUnit({ type: 'operation', operation })}
-          >
-            {OperationSpecs[operation].symbol}
-          </Button>
-        </Grid>
+        <Button
+          key={operation}
+          onClick={() => addUnit({ type: 'operation', operation })}
+        >
+          {OperationSpecs[operation].symbol}
+        </Button>
       )
     })
   }, [addUnit])
@@ -145,20 +146,18 @@ export default function AddItemsPanel({
       'soft_goal',
     ] as const) {
       result.push(
-        <Grid key={enclosing} size={1.5}>
-          <Button
-            key={enclosing}
-            onClick={() =>
-              addUnit({
-                type: 'enclosing',
-                operation: enclosing,
-                part: 'head',
-              })
-            }
-          >
-            {OperationSpecs[enclosing].symbol}
-          </Button>
-        </Grid>
+        <Button
+          key={enclosing}
+          onClick={() =>
+            addUnit({
+              type: 'enclosing',
+              operation: enclosing,
+              part: 'head',
+            })
+          }
+        >
+          {OperationSpecs[enclosing].symbol}
+        </Button>
       )
     }
     return result
@@ -167,31 +166,29 @@ export default function AddItemsPanel({
   const EnclosingPartButtons = useMemo(() => {
     const result = [] as JSX.Element[]
     result.push(
-      <Grid key={'priority'} size={0.5}>
-        <Button
-          key={'priority'}
-          onClick={() =>
-            addUnit({
-              type: 'enclosing',
-              operation: 'priority',
-              part: 'head',
-            })
-          }
-        >
-          {'('}
-        </Button>
-      </Grid>
+      <Button
+        key={'priority'}
+        sx={enclosingPartSx}
+        onClick={() =>
+          addUnit({
+            type: 'enclosing',
+            operation: 'priority',
+            part: 'head',
+          })
+        }
+      >
+        {'('}
+      </Button>
     )
     for (const part of ['comma', 'tail'] as const) {
       result.push(
-        <Grid key={part} size={0.5}>
-          <Button
-            key={part}
-            onClick={() => addUnit({ type: 'enclosing', part })}
-          >
-            {part === 'comma' ? ',' : ')'}
-          </Button>
-        </Grid>
+        <Button
+          key={part}
+          sx={enclosingPartSx}
+          onClick={() => addUnit({ type: 'enclosing', part })}
+        >
+          {part === 'comma' ? ',' : ')'}
+        </Button>
       )
     }
     return result
