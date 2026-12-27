@@ -1,1 +1,0 @@
-import{r as e}from"./CharIconSideElement-DifDbTi6.js";import{r as t}from"./src-DaNygfsu.js";function n(n,r,i){let a=e(n,r),o=t(n,`icon`,r);return i&&a?a:o||``}export{n as t};
