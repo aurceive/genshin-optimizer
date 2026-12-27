@@ -4,7 +4,7 @@ import { compileIntervalTargets } from './bounds.js'
 import type { BuildGoal, BuildPlans } from './memberBuilds.js'
 import type { TeamModel } from './model.js'
 import { inputDirections } from './monotonicity.js'
-import type { Team } from './problem.js'
+import { paretoRows } from './pareto.js'
 import {
   createScoreForms,
   createSeparable,
@@ -16,23 +16,31 @@ import {
 /**
  * Teams whose members have certain set bonuses, as far as these matter to
  * others or decide between formulas. Plain data, to be sent between threads.
+ *
+ * It may be only a part of them: a member whose exponent is infinite is
+ * *boxed*, that is, none of its outputs exceeds the reference's. Its share is
+ * then 1 at most, and the finite exponents have to do with the others alone.
  */
 export type SetState = {
   /** The bonuses of each member, as `bonusesOf` puts them. */
   bonuses: string[]
-  /** Good builds with these bonuses, which may share artifacts, ... */
-  team: Team
-  /** ... their outputs ... */
+  /** Outputs of good builds with these bonuses, or those of a box, ... */
   reference: number[][]
   /** ... and their objective. */
   value: number
   /** Of the members, see `Separable`. */
   exponents: number[]
+  /** The objective of these teams is at most this, as far as it is known. */
+  bound: number
   /**
-   * The greatest `shareOf` of each member's builds, as soon as it is known. The
-   * objective of any team is at most `value` times these.
+   * Once the state is *narrow*: the greatest shares of the members' builds, or
+   * a little more. That of the largest member is 1 until its front is known.
    */
-  tops: number[]
+  tops?: number[]
+  /** The most that the outputs of each member are, as soon as that is known. */
+  hull?: ArrayLike<number>[]
+  /** The member that is boxed next, by the outputs that its builds can have. */
+  next?: { member: number; outputs: number[][] }
 }
 /** Members' set bonuses, before any builds with them are known. */
 export type SetChoice = Pick<SetState, 'bonuses'>
@@ -78,6 +86,28 @@ const REFERENCE_BEAM = 8
 const REFERENCE_PLANS = 10
 const TOP_BEAM = 30
 const REFERENCE_ROUNDS = 4
+/**
+ * Where nothing suggests a team above the threshold, the bound of each member
+ * gets this much room, or more, as a logarithm by the member's effort. With
+ * less it is quicker to look at parts of the state.
+ */
+const LEAST_ROOM = 0.002
+/** The same, where that does not show anything. */
+const SPARE = 0.0005
+/** How far above the threshold the bound of a narrow state may be. */
+const NARROW = 0.035
+/**
+ * How much the shares of builds may differ that are taken together, and after
+ * how many looks at such builds it is that much more: there can be millions.
+ */
+const COARSE = 0.01
+const COARSER_EVERY = 300
+/** A box is divided until its objective is below this share of the threshold. */
+const NEAR = 0.99
+/** Outputs collected before those that others exceed are dropped. */
+const FOUND_OUTPUTS = 50_000
+/** More different outputs than this would fill the memory. */
+const OUTPUTS_LIMIT = 300_000
 /** Where the search for a reference starts, between the least and most stats. */
 const START = 0.6
 const NONE: ReadonlySet<string> = new Set()
@@ -253,11 +283,24 @@ export function createSetStates(context: StateContext) {
     return latest.separable
   }
 
-  function separateAt(reference: number[][]): Separable {
-    const separable = separate(reference, context.valueOf(reference))
+  function separateAt(reference: number[][], exponents?: number[]): Separable {
+    const value = context.valueOf(reference)
+    const separable = separate(reference, value, exponents)
     // the search gives up then, as it does with too many builds
     if (!separable) throw new RangeError('No bounds for these set bonuses')
     return separable
+  }
+  /**
+   * The goal to raise the objective next to the others' reference, of which it
+   * is a part; `now` is that of the member's own reference.
+   */
+  function gainGoal(m: number, bonuses: string, reference: number[][]) {
+    const member = separateAt(reference).members[m]
+    const { gain } = member
+    return {
+      ...goalOf(m, bonuses, { ...member, score: gain, power: 1 }, (x) => x),
+      now: gain(reference[m]),
+    }
   }
   /** Outputs to start from: any stats will do, but with the right bonuses. */
   function start(bonuses: readonly string[]) {
@@ -278,21 +321,277 @@ export function createSetStates(context: StateContext) {
     .map((_, m) => m)
     .reduce((a, b) => (sizeOf(b) > sizeOf(a) ? b : a))
 
-  const itself = (score: number) => score
-  const boundOf = ({ value, tops }: SetState) =>
-    tops.reduce((x, top) => x * top, value)
-  /** The state with the tops of all members but the largest. */
-  function withTops(state: SetState): SetState {
-    const { members } = separableOf(state)
-    const tops: number[] = []
-    for (const [m, member] of members.entries()) {
-      if (m === largest) continue
-      const goal = goalOf(m, state.bonuses[m], member, itself)
-      const floor = member.score(state.reference[m])
-      const { top } = best(m, goal, floor, [TOP_BEAM, undefined])
-      tops[m] = top ** member.power
+  /** The members, those with many artifacts last, `largest` at the end. */
+  const byEffort = outputs
+    .map((_, m) => m)
+    .sort(
+      (a, b) =>
+        Number(a === largest) - Number(b === largest) || sizeOf(a) - sizeOf(b)
+    )
+  const isBoxed = ({ exponents }: SetState, m: number) =>
+    !Number.isFinite(exponents[m])
+  const freeOf = (state: SetState) => byEffort.filter((m) => !isBoxed(state, m))
+  /** All choices of finite exponents for the members that are not boxed. */
+  function exponentListsOf(state: SetState): number[][] {
+    const free = freeOf(state)
+    return exponentChoices(free.length).map((list) =>
+      state.exponents.map((exponent, m) => list[free.indexOf(m)] ?? exponent)
+    )
+  }
+  /**
+   * How long it takes to go through the builds of a member, roughly: a high
+   * exponent needs more room below the threshold to be as quick as a low one.
+   */
+  const effortOf = (m: number, exponent: number) =>
+    (m === largest ? 3 : 1) * Math.sqrt(exponent)
+  /**
+   * The exponents to go on with, by the tops known so far: those that show with
+   * the least effort that the bound is `most` or less, if any do, else those
+   * with the lowest bound.
+   */
+  function choose(
+    lists: readonly number[][],
+    free: readonly number[],
+    tops: readonly ReadonlyMap<number, number>[],
+    most: number
+  ) {
+    // a top never falls as the exponent grows, and is that of the reference, 1,
+    // or more
+    const atLeast = (m: number, exponent: number) =>
+      Math.max(
+        1,
+        ...[...tops[m]].flatMap(([x, top]) => (x <= exponent ? top : []))
+      )
+    const choices = lists.map((exponents) => {
+      const bound = free.reduce((x, m) => x * atLeast(m, exponents[m]), 1)
+      const effort = free.reduce((x, m) => x + effortOf(m, exponents[m]), 0)
+      return { exponents, bound, room: Math.log(most / bound) / effort }
+    })
+    return choices.some(({ room }) => room > 0)
+      ? choices.reduce((a, b) => (b.room > a.room ? b : a))
+      : choices.reduce((a, b) => (b.bound < a.bound ? b : a))
+  }
+
+  /** The state with better builds of the members that are not boxed. */
+  function improve(state: SetState): SetState {
+    let { reference, value } = state
+    for (let round = 0; round < REFERENCE_ROUNDS; round++) {
+      for (const m of outputs.keys()) {
+        if (isBoxed(state, m)) continue
+        const goal = gainGoal(m, state.bonuses[m], reference)
+        const floor = goal.now * (1 + 1e-9)
+        const { build } = best(m, goal, floor, [REFERENCE_BEAM], true)
+        if (build)
+          reference = reference.map((old, i) => (i === m ? build.out : old))
+      }
+      const now = context.valueOf(reference)
+      if (!(now > value * (1 + 1e-6))) break
+      value = now
     }
-    return { ...state, tops }
+    return { ...state, reference, value: context.valueOf(reference) }
+  }
+
+  /**
+   * Shows that no team of the state exceeds the threshold, and returns nothing;
+   * or returns the state divided into parts, by the builds of a member.
+   */
+  function look(state: SetState, threshold: number): SetState[] {
+    const { bonuses, reference, value } = state
+    const free = freeOf(state)
+    const lists = exponentListsOf(state)
+    /** By exponent: greatest shares of the members' builds, as far as known. */
+    const tops = outputs.map(() => new Map<number, number>())
+    const goals = outputs.map(() => new Map<number, StateGoal>())
+    function goalWith(m: number, exponent: number) {
+      let goal = goals[m].get(exponent)
+      if (!goal) {
+        // the others' exponents do not matter to the member
+        const { members } = separateAt(
+          reference,
+          outputs.map(() => exponent)
+        )
+        goal = goalOf(
+          m,
+          bonuses[m],
+          members[m],
+          (score) => score ** (1 / exponent)
+        )
+        goals[m].set(exponent, goal)
+      }
+      return goal
+    }
+    // a little less, so that rounding does not matter
+    const most = (threshold / value) * (1 - 1e-9)
+    for (;;) {
+      const { exponents, room } = choose(lists, free, tops, most)
+      const unknown = free.find((m) => !tops[m].has(exponents[m]))
+      if (unknown !== undefined) {
+        const exponent = exponents[unknown]
+        const goal = goalWith(unknown, exponent)
+        const { top } = best(unknown, goal, 1, [REFERENCE_BEAM], true)
+        tops[unknown].set(exponent, top)
+        continue
+      }
+      // It takes no exact tops, only that no build is above its part of what is
+      // to spare. If there is nothing to spare, a little more than the tops
+      // that are known is as good.
+      const isEnough = room > LEAST_ROOM
+      const spareOf = (m: number) =>
+        isEnough ? room : m === largest ? LEAST_ROOM : SPARE
+      const found = outputs.map(() => 1)
+      /** Whether it is time for fronts, if this is the largest member's top. */
+      const isClose = (top: number) =>
+        !isEnough && found.reduce((x, y) => x * y, top) <= most * (1 + NARROW)
+      const isShown = free.every((m) => {
+        if (m === largest && isClose(tops[m].get(exponents[m])!)) return true
+        const exponent = exponents[m]
+        const floor =
+          tops[m].get(exponent)! * Math.exp(spareOf(m) * effortOf(m, exponent))
+        for (const beam of [TOP_BEAM, undefined]) {
+          found[m] = best(m, goalWith(m, exponent), floor, [beam]).top
+          if (found[m] > floor) break
+        }
+        if (!(found[m] > floor)) return true
+        tops[m].set(exponent, found[m])
+        return false
+      })
+      if (!isShown) continue
+      if (isEnough) return []
+      if (isClose(tops[largest].get(exponents[largest])!))
+        return [
+          {
+            ...state,
+            exponents,
+            tops: found.map((top, m) => (m === largest ? 1 : top)),
+          },
+        ]
+
+      const bound = found.reduce((x, top) => x * top, value)
+      // boxed, a member no longer adds to the bound; few artifacts are soon seen
+      const gainOf = (m: number) => Math.log(found[m]) / sizeOf(m)
+      const member = free
+        .filter((m) => m !== largest)
+        .reduce((a, b) => (gainOf(b) > gainOf(a) ? b : a))
+      const list = outputsOf(
+        member,
+        goalWith(member, exponents[member]),
+        (most * value * found[member]) / bound,
+        found[member]
+      )
+      if (!list.length) return []
+      return [
+        {
+          ...state,
+          bound: Math.min(state.bound, bound),
+          next: { member, outputs: list },
+        },
+      ]
+    }
+  }
+  /**
+   * Outputs that every build of the member with a share between the floor and
+   * the top has at most: some of these for each. Builds that are much the same
+   * are taken together.
+   */
+  function outputsOf(
+    m: number,
+    goal: StateGoal,
+    floor: number,
+    top: number
+  ): number[][] {
+    const d = outputs[m].length
+    const directions = outputs[m].map(() => 1)
+    let list: number[][] = []
+    let room = FOUND_OUTPUTS
+    let seen = 0
+    function compact() {
+      const data = Float64Array.from(list.flat())
+      list = paretoRows({ data, size: list.length, d, directions }).map(
+        (i) => list[i]
+      )
+    }
+    const { plans, run } = context.explore(m, NONE, {
+      ...goal,
+      threshold: () => floor,
+      cover: (least, most) => {
+        const ends = outputValues[m](most, most)
+        const out = outputs[m].map((_, i) => ends[2 * i])
+        if (list.some((other) => other.every((x, i) => out[i] <= x)))
+          return true
+        const share = goal.upper(most, most)
+        const spread = 1 + COARSE * (1 + seen++ / COARSER_EVERY)
+        // more than the top would raise the bound of the state
+        if (share > top && share > goal.upper(least, least) * spread)
+          return false
+        list.push(out)
+        return true
+      },
+      found: (_, inputs) => {
+        const out = outputValues[m](inputs, inputs)
+        list.push(outputs[m].map((_, i) => out[2 * i]))
+        if (list.length < room) return
+        compact()
+        if (list.length > OUTPUTS_LIMIT)
+          throw new RangeError('Too many builds of a member to compare')
+        room = Math.max(FOUND_OUTPUTS, 2 * list.length)
+      },
+    })
+    for (const plan of plans()) run(plan)
+    compact()
+    return list
+  }
+  /** Boxes the next member, or returns the halves of its builds. */
+  function box(
+    state: SetState,
+    { member, outputs: list }: NonNullable<SetState['next']>,
+    threshold: number
+  ): SetState[] {
+    const top = outputs[member].map((_, i) =>
+      list.reduce((x, out) => Math.max(x, out[i]), Number.NEGATIVE_INFINITY)
+    )
+    const reference = state.reference.map((out, m) =>
+      m === member ? top : out
+    )
+    let boxed: SetState = {
+      bonuses: state.bonuses,
+      reference,
+      value: context.valueOf(reference),
+      exponents: state.exponents.map((exponent, m) =>
+        m === member ? Number.POSITIVE_INFINITY : exponent
+      ),
+      bound: state.bound,
+    }
+    if (freeOf(boxed).length === 1) {
+      boxed.exponents[largest] = 1
+      boxed.tops = outputs.map(() => 1)
+      // the bound is exact now, so only this member's builds are to be seen
+      if (boxed.value <= threshold) {
+        const goal = gainGoal(largest, boxed.bonuses[largest], reference)
+        const floor = (threshold / boxed.value) * (1 - 1e-9)
+        if (!(best(largest, goal, floor, [undefined]).top > floor)) return []
+      }
+      if (list.length === 1) return [boxed]
+    } else {
+      if (boxed.value <= threshold) boxed = improve(boxed)
+      if (list.length === 1 || boxed.value < threshold * NEAR) return [boxed]
+    }
+    // halves of the output that differs most
+    let axis = 0
+    let widest = 0
+    top.forEach((hi, i) => {
+      const lo = list.reduce((x, out) => Math.min(x, out[i]), hi)
+      const width = hi > 0 ? 1 - lo / hi : 0
+      if (width > widest) {
+        widest = width
+        axis = i
+      }
+    })
+    const sorted = [...list].sort((a, b) => a[axis] - b[axis])
+    const half = sorted.length >> 1
+    return [sorted.slice(0, half), sorted.slice(half)].map((outputs) => ({
+      ...state,
+      next: { member, outputs },
+    }))
   }
   return {
     choices(): SetChoice[] {
@@ -313,31 +612,24 @@ export function createSetStates(context: StateContext) {
     /** Good builds with these bonuses, or undefined if a member has none. */
     reference({ bonuses }: SetChoice): SetState | undefined {
       let reference = start(bonuses)
-      const team: string[][] = []
+      const hasBuild = outputs.map(() => false)
       let value = Number.NEGATIVE_INFINITY
       for (let round = 0; round < REFERENCE_ROUNDS; round++) {
         // one after the other gets the best build next to the others'
         for (const m of outputs.keys()) {
-          const { members } = separateAt(reference)
-          const { gain } = members[m]
-          const goal = goalOf(
-            m,
-            bonuses[m],
-            { ...members[m], score: gain, power: 1 },
-            itself
-          )
-          const floor = team[m]
-            ? gain(reference[m]) * (1 + 1e-9)
+          const goal = gainGoal(m, bonuses[m], reference)
+          const floor = hasBuild[m]
+            ? goal.now * (1 + 1e-9)
             : Number.NEGATIVE_INFINITY
           let { build } = best(m, goal, floor, [REFERENCE_BEAM], true)
           if (!build) {
-            if (team[m]) continue
+            if (hasBuild[m]) continue
             // only a search through all builds can tell that there is none
             build = best(m, goal, floor, [undefined]).build
             if (!build) return undefined
           }
           const { out } = build
-          team[m] = build.ids
+          hasBuild[m] = true
           reference = reference.map((old, i) => (i === m ? out : old))
         }
         const now = context.valueOf(reference)
@@ -346,80 +638,71 @@ export function createSetStates(context: StateContext) {
       }
       return {
         bonuses,
-        team,
         reference,
         value: context.valueOf(reference),
-        exponents: exponentChoices(outputs.length)[0],
-        tops: [],
+        exponents: outputs.map(() => outputs.length),
+        bound: Number.POSITIVE_INFINITY,
       }
     },
 
-    /** The member with the most artifacts, whose top would take long. */
+    /** The member with the most artifacts, which is never boxed. */
     largest,
-    withTops,
-    /** The same with the exponents that seem to give the lowest bound. */
-    tightened(state: SetState): SetState {
-      const { bonuses, reference, value } = state
-      const tops = outputs.map(() => new Map<number, number>())
-      /** About the greatest share of the member's builds. */
-      function topOf(m: number, exponent: number) {
-        let top = tops[m].get(exponent)
-        if (top === undefined) {
-          // the others' exponents do not matter to the member
-          const { members } = separate(
-            reference,
-            value,
-            outputs.map(() => exponent)
-          )!
-          const goal = goalOf(m, bonuses[m], members[m], itself)
-          const floor = members[m].score(reference[m])
-          top =
-            best(m, goal, floor, [REFERENCE_BEAM], true).top ** (1 / exponent)
-          tops[m].set(exponent, top)
-        }
-        return top
-      }
-      const choices = exponentChoices(outputs.length)
-      state.exponents.forEach((exponent, m) => {
-        if (m !== largest) tops[m].set(exponent, state.tops[m])
-      })
-      const looked = new Set([state.exponents])
-      let result = state
-      const boundWith = (exponents: number[]) =>
-        exponents.reduce((x, exponent, m) => x * topOf(m, exponent), 1)
-      for (;;) {
-        const exponents = choices.reduce((a, b) =>
-          boundWith(b) < boundWith(a) ? b : a
-        )
-        // what looks best now has been looked at, with its real tops
-        if ([...looked].some((x) => x.join() === exponents.join()))
-          return result
-        looked.add(exponents)
-        const next = withTops({ ...state, exponents })
-        next.tops.forEach((top, m) => {
-          tops[m].set(exponents[m], top)
-        })
-        if (boundOf(next) < boundOf(result)) result = next
-      }
+    isBoxed,
+    /**
+     * What is left of the states once those without a team above the threshold
+     * are gone: narrow ones, and what there was no time for.
+     */
+    narrow(
+      states: readonly SetState[],
+      threshold: () => number,
+      ms: number
+    ): SetState[] {
+      const end = performance.now() + ms
+      const open = [...states]
+      const narrow: SetState[] = []
+      do {
+        const state = open.pop()
+        if (!state) break
+        if (state.tops) narrow.push(state)
+        else if (state.next) open.push(...box(state, state.next, threshold()))
+        else open.push(...look(state, threshold()))
+      } while (performance.now() < end)
+      return [...narrow, ...open]
+    },
+    /** Whether a build of the member is in the state, given its outputs. */
+    has(state: SetState, m: number, out: ArrayLike<number>): boolean {
+      return (
+        !isBoxed(state, m) || state.reference[m].every((hi, i) => out[i] <= hi)
+      )
     },
 
-    /** No team of the state exceeds this, if all tops are known. */
-    boundOf,
-
-    /** How much a member with this score leaves possible for the objective. */
-    worthOf(state: SetState, m: number) {
-      const { value, members } = separableOf(state)
-      // a top that is unknown is the reference's
-      const rest = state.tops.reduce(
+    /** What the member's builds have to do with the bound of its teams. */
+    goalOf(state: SetState, m: number): StateGoal {
+      const { bonuses, value, tops, hull } = state
+      if (isBoxed(state, m)) {
+        // the state says nothing about its share, so compare with the hull
+        const member = separateAt(hull!.map((out) => Array.from(out))).members[
+          m
+        ]
+        const most = context.valueOf(hull!)
+        return goalOf(
+          m,
+          bonuses[m],
+          { ...member, score: member.gain, power: 1 },
+          (score) => most * score
+        )
+      }
+      const member = separableOf(state).members[m]
+      const rest = (tops ?? []).reduce(
         (x, top, i) => (i === m ? x : x * top),
         value
       )
-      return (score: number) => rest * score ** members[m].power
-    },
-    /** What the member's builds have to do with the bound of its teams. */
-    goalOf(state: SetState, m: number): StateGoal {
-      const { members } = separableOf(state)
-      return goalOf(m, state.bonuses[m], members[m], this.worthOf(state, m))
+      return goalOf(
+        m,
+        bonuses[m],
+        member,
+        (score) => rest * score ** member.power
+      )
     },
     /** The part of a member's build in the bound of a team, times `value`. */
     shareOf(state: SetState, m: number) {
