@@ -22,6 +22,9 @@ export const languageCodeList = [
   'vi',
 ]
 
+/** Only the build of a site sets it. */
+declare const __BUILD_ID__: string | undefined
+
 /**
  * @see: https://www.i18next.com/translation-function/essentials
  * @see: https://react.i18next.com/latest/using-with-hooks
@@ -58,6 +61,10 @@ i18n
     backend: {
       // Path to load localization data from.
       loadPath: './assets/locales/{{lng}}/{{ns}}.json',
+      // The files keep their names, so after an update the browser would show the
+      // cached ones for a while, without the new strings.
+      queryStringParams:
+        typeof __BUILD_ID__ === 'undefined' ? {} : { v: __BUILD_ID__ },
     },
     interpolation: {
       escapeValue: false, //react does interlopation already
