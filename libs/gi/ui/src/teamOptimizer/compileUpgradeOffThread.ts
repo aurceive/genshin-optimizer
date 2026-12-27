@@ -1,4 +1,8 @@
-import type { ArtCharDatabase, TeamTargetSpec } from '@genshin-optimizer/gi/db'
+import type {
+  ArtCharDatabase,
+  TeamConstraint,
+  TeamTargetSpec,
+} from '@genshin-optimizer/gi/db'
 import type { UpgradeTarget } from './compile'
 import { createTeamSearchWorker } from './createTeamSearchWorker.mjs'
 import { exportSearchDatabase } from './searchTeam'
@@ -16,10 +20,12 @@ export function compileUpgradeOffThread(
   {
     onDone,
     onError,
+    constraints = [],
     createWorker = createTeamSearchWorker,
   }: {
     onDone: (target: UpgradeTarget) => void
     onError: (message: string) => void
+    constraints?: readonly TeamConstraint[]
     createWorker?: () => TeamSearchPort
   }
 ): () => void {
@@ -39,6 +45,7 @@ export function compileUpgradeOffThread(
     teamId,
     teamCharId,
     target,
+    constraints,
   })
   return () => worker.terminate()
 }

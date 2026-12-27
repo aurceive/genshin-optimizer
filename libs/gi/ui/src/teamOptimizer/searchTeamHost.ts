@@ -1,4 +1,4 @@
-import type { TeamTargetSpec } from '@genshin-optimizer/gi/db'
+import type { TeamConstraint, TeamTargetSpec } from '@genshin-optimizer/gi/db'
 import type { TeamSearchOptions } from '@genshin-optimizer/gi/team-solver'
 import { compileUpgradeTarget, type UpgradeTarget } from './compile'
 import { TeamTargetValueError } from './problem'
@@ -28,6 +28,7 @@ export type TeamSearchCommand =
       teamId: string
       teamCharId: string
       target: TeamTargetSpec
+      constraints: readonly TeamConstraint[]
     }
 
 export type TeamSearchReply =
@@ -51,14 +52,15 @@ export function createTeamSearchHost(
     }
     try {
       if (data.command === 'compileUpgrade') {
-        const { teamId, teamCharId, target } = data
+        const { teamId, teamCharId, target, constraints } = data
         post({
           reply: 'compiled',
           target: compileUpgradeTarget(
             openSearchDatabase(data.database),
             teamId,
             teamCharId,
-            target
+            target,
+            constraints
           ),
         })
         return

@@ -1,6 +1,6 @@
 export { createTeamArtifactFilters } from './artifactFilters'
 export { artifactOverride, currentAssignment } from './assumedLevel'
-export type { UpgradeTarget } from './compile'
+export { compileUpgradeTarget, type UpgradeTarget } from './compile'
 export { compileUpgradeOffThread } from './compileUpgradeOffThread'
 export { evaluateCurrentTeamTarget, teamMemberTargets } from './currentTarget'
 export type { TeamAssignment } from './evaluator'

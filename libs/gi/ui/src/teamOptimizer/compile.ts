@@ -8,6 +8,7 @@ import {
 import type {
   ArtCharDatabase,
   ICachedArtifact,
+  TeamConstraint,
   TeamTargetSpec,
 } from '@genshin-optimizer/gi/db'
 import type { Data, NumNode, OptNode } from '@genshin-optimizer/gi/wr'
@@ -69,23 +70,25 @@ export type UpgradeTarget = { nodes: OptNode[]; minima: number[] }
 
 /**
  * A team target for the artifact upgrades of one member, while the others keep
- * their builds: the target, then the stats that have a minimum.
+ * their builds: the target, then the constrained targets and the stats that
+ * have a minimum.
  */
 export function compileUpgradeTarget(
   database: ArtCharDatabase,
   teamId: string,
   teamCharId: string,
-  target: TeamTargetSpec
+  target: TeamTargetSpec,
+  constraints: readonly TeamConstraint[] = []
 ): UpgradeTarget {
   const { targets, stats } = compileTeamTargets(
     database,
     teamId,
-    [target],
+    [target, ...constraints.map(({ target }) => target)],
     teamCharId
   )
   return {
     nodes: [...targets, ...stats.map(({ value }) => value)],
-    minima: stats.map(({ minimum }) => minimum),
+    minima: [...constraints, ...stats].map(({ minimum }) => minimum),
   }
 }
 
