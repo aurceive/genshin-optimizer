@@ -254,4 +254,181 @@ describe('the import of a Stellar Optimizer rotation', () => {
     ])
     expect(rotation).toMatchObject({ name: 'main', time: 20 })
   })
+
+  // Stellar Optimizer has names of its own for what both added separately
+  it('knows the other names of the newest characters', () => {
+    const fixture = teamFixture()
+    const { db, teamId, ids } = fixture
+    for (const [i, key] of (['Anastasya', 'Danica'] as const).entries()) {
+      const id = db.teamChars.new(key)
+      ids[[1, 3][i]] = id
+      const { loadoutData } = db.teams.get(teamId)!
+      db.teams.set(teamId, {
+        loadoutData: loadoutData.map((data, other) =>
+          other === [1, 3][i] ? { ...data!, teamCharId: id } : data
+        ),
+      })
+    }
+    for (const key of ['Mitya', 'Valeriy', 'Anastasya', 'Danica'] as const)
+      db.chars.set(key, {
+        key,
+        level: 90,
+        ascension: 6,
+        constellation: 6,
+        talent: { auto: 9, skill: 9, burst: 9 },
+      })
+    const own = (key: string, states: Record<string, string>) =>
+      Object.entries(states).map(([name, value]) =>
+        buff(key, [key, name], value)
+      )
+    const states = [
+      ...own('Valeriy', {
+        offensiveDirective: 'on',
+        a0StellarRadianceSc: 'on',
+        a4Momentum: '84.5',
+        c2Excess: 'on',
+      }),
+      ...own('Mitya', {
+        detectionCore: 'steady',
+        gradientBeacons: '3',
+        a0StellarRadianceSc: 'on',
+      }),
+      ...own('Anastasya', {
+        blessing: 'love',
+        burstActive: 'on',
+        accolades: 'loveSeal',
+        a0StellarRadianceSc: 'on',
+        c6LoveWindow: 'off',
+      }),
+      ...own('Danica', {
+        maidForm: 'battle',
+        burstEnhanced: 'on',
+        a4Stacks: '0',
+        a0StellarRadianceSc: 'on',
+        c2SelfToast: '2',
+      }),
+    ]
+    const conditional = {
+      Valeriy: {
+        chargedOffensive: 'on',
+        a0StellarRadianceSc: 'sc',
+        a4Momentum: '84.5',
+      },
+      Mitya: {
+        c1Core: 'on',
+        c2CoreField: 'on',
+        c2CoreType: 'steady',
+        a1Beacons: '3',
+        a0StellarRadianceSc: 'sc',
+      },
+      Anastasya: {
+        blessing: 'love',
+        newWorld: 'on',
+        accolades: 'on',
+        sealedSelf: 'on',
+        c2Skill: 'on',
+        a0StellarRadiance: 'sc',
+      },
+      Danica: {
+        form: 'cleaner',
+        burst: 'on',
+        a0StellarRadianceSc: 'sc',
+        c2Chorus: 'on',
+      },
+    }
+    const names = {
+      Valeriy: [
+        ['skill.dmg', 'skill.skillDmg'],
+        ['burst.dmg', 'burst.skillDmg'],
+        ['burst.shellDmg', 'burst.shellDmg'],
+      ],
+      Mitya: [
+        ['charged.gradientDmg', 'charged.detonationDmg'],
+        ['charged.gradientStellarDmg', 'charged.detonationStellarDmg'],
+        ['skill.steadyCoreDmg', 'skill.steadyDmg'],
+        ['skill.steadyConsumeDmg', 'skill.steadyConsumptionDmg'],
+        ['skill.steadyDetonateDmg', 'skill.steadyDetonationDmg'],
+        ['burst.dmg', 'burst.skillDmg'],
+      ],
+      Anastasya: [
+        ['charged.fullyCharged', 'charged.fullyAimed'],
+        ['skill.crownDmg', 'skill.crownRadianceDmg'],
+        ['skill.crownSc', 'skill.crownScDmg'],
+        ['burst.loveDmg', 'burst.newWorldDmg'],
+        ['burst.crownSc', 'burst.crownAddlScDmg'],
+        ['burst.triumphSc', 'burst.triumphScDmg'],
+      ],
+      Danica: [
+        ['skill.dmg', 'skill.skillDmg'],
+        ['skill.entryDmg', 'skill.protectDmg'],
+        ['skill.onFieldDmg', 'skill.purgeDmg'],
+        ['burst.hit1ScDmg', 'burst.hit1StellarDmg'],
+        ['burst.hit5ScDmg', 'burst.hit5StellarDmg'],
+      ],
+    }
+    const damage = (character: string, name: string) => {
+      const { report } = imported(
+        fixture,
+        text({ [character]: [attack(name.split('.'), 1, { states })] })
+      )
+      expect(report.unknownAttacks).toEqual([])
+      expect(report.unknownBuffs).toEqual([])
+      return evaluateCurrentTeamTarget(db, teamId, total)
+    }
+    const members = ['Mitya', 'Anastasya', 'Valeriy', 'Danica'] as const
+    // before the settings have the same buffs
+    const actual = members.map((key) =>
+      names[key].map(([theirs]) => damage(key, theirs))
+    )
+    const decree = damage('Danica', 'skill.decreeDmg')
+    for (const [i, key] of members.entries())
+      db.teamChars.set(ids[i], {
+        conditional: { [key]: conditional[key] },
+      })
+    for (const [i, key] of members.entries())
+      for (const [j, [, ours]] of names[key].entries()) {
+        const expected = single(fixture, i, ours.split('.'))
+        expect(expected, ours).toBeGreaterThan(0)
+        expect(actual[i][j], ours).toBeCloseTo(expected, 4)
+      }
+    // an attack there, a buff here
+    db.teamChars.set(ids[3], {
+      conditional: { Danica: { ...conditional.Danica, c2Edict: 'on' } },
+    })
+    expect(decree).toBeGreaterThan(actual[3][2])
+    expect(decree).toBeCloseTo(single(fixture, 3, ['skill', 'purgeDmg']), 4)
+
+    // the rest has a formula too
+    const others = {
+      Anastasya: [
+        ...[0, 1, 2, 3, 4].flatMap((n) => [`honor${n}Sc`, `honor${n}Ss`]),
+        ...[1, 3, 4].map((n) => `honor${n}`),
+        'crownSs',
+      ].map((name) => `skill.${name}`),
+      Danica: [
+        ...[0, 1, 2].map((n) => `skill.anchor${n}`),
+        'burst.defenseAtk',
+        'skill.shield',
+        'skill.electroShield',
+      ],
+      Valeriy: ['skill.shield', 'skill.electroShield'],
+    }
+    others.Anastasya.push(
+      ...[0, 1, 2]
+        .flatMap((n) => [`doom${n}Sc`, `doom${n}Ss`])
+        .concat([
+          'doom1Dmg',
+          'crownSs',
+          'triumphSs',
+          'evernightSc',
+          'evernightSs',
+        ])
+        .map((name) => `burst.${name}`),
+      ...['triumphSc', 'triumphSs', 'doom3Sc', 'doom3Ss'].map(
+        (name) => `constellation6.${name}`
+      )
+    )
+    for (const [character, list] of Object.entries(others))
+      for (const name of list) damage(character, name)
+  })
 })

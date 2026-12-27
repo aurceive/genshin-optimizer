@@ -20,6 +20,8 @@ import {
 } from '@genshin-optimizer/gi/sheets'
 import { z } from 'zod'
 import { memberDataReader } from './rotation'
+import type { SheetStates } from './stellarNames'
+import { attackPathOf, isEmptyHit, sheetStatesOf } from './stellarNames'
 import { customTargetNode } from './targetNode'
 
 /** The attacks that Stellar Optimizer exports, as far as they are used here. */
@@ -83,8 +85,8 @@ export type RotationImportReport = {
 /**
  * The attacks exported by Stellar Optimizer as a rotation of this team;
  * undefined if the text is something else. Stellar Optimizer began as a copy of
- * this app, so formulas and conditionals mostly have the same names. Those that
- * do not are left out and reported.
+ * this app, so formulas and conditionals mostly have the same names, and
+ * `stellarNames` has the others. What is in neither is left out and reported.
  */
 export function importStellarRotation(
   database: ArtCharDatabase,
@@ -144,6 +146,8 @@ export function importStellarRotation(
       unknownBuffs.set(JSON.stringify(label), label)
       return undefined
     }
+    // no stacks
+    if (value === '0' && values !== 'any' && !values.has(value)) value = ''
     if (value && values !== 'any' && !values.has(value)) {
       unknownBuffs.set(JSON.stringify([label, value]), { ...label, value })
       value = ''
@@ -156,6 +160,12 @@ export function importStellarRotation(
     }
     return { owner: member ?? 'team', path: [sheet, conditional], value }
   }
+
+  const unknownAttacks = new Map<
+    string,
+    RotationImportReport['unknownAttacks'][number]
+  >()
+  const simplified = new Map<(typeof ignoredFields)[number], number>()
 
   const buffs: RotationBuffState[] = []
   const buffIndex = new Map<string, number>()
@@ -175,15 +185,47 @@ export function importStellarRotation(
     hits: number,
     off: readonly Buff[]
   ) {
+    const active = memberKey(attack.onField) ?? memberKey(onField)
+    // by whose they are and the sheet, whose names may depend on each other
+    const sheets = new Map<string, { owner: string; states: SheetStates }>()
     const states = new Map<string, RotationBuffState>()
     const set = (buff: Buff, value: string) => {
-      const state = buffState(buff, value)
-      if (state) states.set(JSON.stringify([state.owner, state.path]), state)
+      const { owner, path } = buff
+      if (path.length !== 2) {
+        buffState(buff, value) // to report it
+        return
+      }
+      const key = JSON.stringify([owner, path[0]])
+      const known = sheets.get(key) ?? { owner, states: {} }
+      sheets.set(key, known)
+      known.states[path[1]] = value
     }
     for (const buff of rotationBuffs) set(buff, '')
     for (const state of attack.states) set(state, state.value)
     for (const buff of off) set(buff, '')
-    const active = memberKey(attack.onField) ?? memberKey(onField)
+    const hit = { character, onField: active, path: attack.path }
+    let own: SheetStates = {}
+    for (const [key, { owner, states: theirs }] of sheets) {
+      const [, sheet] = JSON.parse(key) as [string, string]
+      const here = sheetStatesOf(sheet, theirs, hit)
+      if (owner === character && sheet === character) own = here
+      for (const [name, value] of Object.entries(here)) {
+        const state = buffState({ owner, path: [sheet, name] }, value)
+        if (state) states.set(JSON.stringify([state.owner, state.path]), state)
+      }
+    }
+    const path = attackPathOf(character, attack.path, own)
+    if (!customTargetNode(dataOf(character), path)) {
+      const name = attack.path.join('.')
+      const id = `${character} ${name}`
+      const known = unknownAttacks.get(id)
+      if (known) known.hits += hits
+      else unknownAttacks.set(id, { character, path: name, hits })
+      return
+    }
+    for (const field of ignoredFields)
+      if (attack[field] !== undefined)
+        simplified.set(field, (simplified.get(field) ?? 0) + hits)
     const indices = [...states.values()].map(indexOf).sort((a, b) => a - b)
     const key = JSON.stringify([active, indices])
     let moment = moments.get(key)
@@ -195,7 +237,7 @@ export function importStellarRotation(
       }
       moments.set(key, moment)
     }
-    const { path, hitMode, reaction, infusionAura, bonusStats } = attack
+    const { hitMode, reaction, infusionAura, bonusStats } = attack
     // the database checks the keys that are only strings here
     const target = {
       path,
@@ -214,27 +256,11 @@ export function importStellarRotation(
     report.hits[character] = (report.hits[character] ?? 0) + hits
   }
 
-  const unknownAttacks = new Map<
-    string,
-    RotationImportReport['unknownAttacks'][number]
-  >()
-  const simplified = new Map<(typeof ignoredFields)[number], number>()
   for (const [key, list] of Object.entries(attacks)) {
     const character = memberKey(key)
     if (!character) continue
     for (const attack of list) {
-      if (!attack.hits) continue
-      if (!customTargetNode(dataOf(character), attack.path)) {
-        const path = attack.path.join('.')
-        const id = `${character} ${path}`
-        const known = unknownAttacks.get(id)
-        if (known) known.hits += attack.hits
-        else unknownAttacks.set(id, { character, path, hits: attack.hits })
-        continue
-      }
-      for (const field of ignoredFields)
-        if (attack[field] !== undefined)
-          simplified.set(field, (simplified.get(field) ?? 0) + attack.hits)
+      if (!attack.hits || isEmptyHit(character, attack.path)) continue
       for (const { hits, off } of splitByLimits(attack))
         addHits(character, attack, hits, off)
     }
@@ -372,8 +398,15 @@ function findConditionals(data: unknown): Map<string, ConditionalValues> {
         const key = keyOf(operand)
         if (key) add(key, [undefined])
       }
-    for (const [key, value] of Object.entries(item))
-      if (key !== 'info') open.push(value)
+    for (const [key, value] of Object.entries(item)) {
+      if (key === 'info') continue
+      // read as it is, not by another node
+      if (!node.operation && !Array.isArray(item)) {
+        const read = keyOf(value)
+        if (read) add(read, [undefined])
+      }
+      open.push(value)
+    }
   }
   return found
 }

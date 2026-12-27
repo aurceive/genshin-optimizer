@@ -42,12 +42,6 @@ import { getBuildTcArtifactData } from '../util/getBuildTcData'
 /** The team at some moment, in place of its own settings. */
 export type TeamSituation = {
   onField?: CharacterKey
-  /** The last one wins; an empty value turns the conditional off. */
-  conditionals: readonly {
-    owner: CharacterKey | 'team'
-    path: readonly [sheet: string, name: string]
-    value: string
-  }[]
   /** The members' custom targets; only these members have any. */
   targets: Partial<Record<CharacterKey, CustomMultiTarget[]>>
 }
@@ -291,8 +285,8 @@ export function getTeamData(
           customMultiTargets:
             situation?.targets[characterKey] ?? customMultiTargets,
           conditional: {
-            ...conditionalsIn(situation, characterKey, conditional),
-            ...conditionalsIn(situation, 'team', teamConditional),
+            ...conditional,
+            ...teamConditional,
           },
           bonusStats,
 
@@ -314,27 +308,6 @@ export function getTeamData(
   )
   const teamData = objMap(teamBundle, ({ data }) => data)
   return { teamData, teamBundle }
-}
-
-/** An owner's conditionals with those of the situation. */
-function conditionalsIn<T extends object>(
-  situation: TeamSituation | undefined,
-  owner: CharacterKey | 'team',
-  own: T
-): T {
-  const changes = situation?.conditionals.filter((c) => c.owner === owner)
-  if (!changes?.length) return own
-  const result: Record<string, Record<string, string> | undefined> = {
-    ...(own as Record<string, Record<string, string>>),
-  }
-  for (const {
-    path: [sheet, name],
-    value,
-  } of changes) {
-    const { [name]: _, ...others } = result[sheet] ?? {}
-    result[sheet] = value ? { ...others, [name]: value } : others
-  }
-  return result as T
 }
 
 type CharBundle = {
