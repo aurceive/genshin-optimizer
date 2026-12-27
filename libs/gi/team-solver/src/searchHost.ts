@@ -1,6 +1,6 @@
 import {
   createFrontSearch,
-  type FrontPoint,
+  type FrontResult,
   type FrontWork,
   type SearchStage,
 } from './frontSearch.js'
@@ -23,7 +23,7 @@ export type SearchCommand =
    */
   | { command: 'fronts'; record?: number; share: boolean }
   /** The results of shared work; without them the search gives up. */
-  | { command: 'results'; builds?: FrontPoint[] }
+  | { command: 'results'; results?: FrontResult[] }
   /** Do a part of shared work. */
   | { command: 'work'; id: number; work: FrontWork; record?: number }
   /** The objective of a new best team, for the thread searching fronts. */
@@ -41,8 +41,8 @@ export type SearchReply =
   | { reply: 'stage'; stage: SearchStage }
   /** Work of the front search that others can do. */
   | { reply: 'share'; work: FrontWork }
-  /** Without `builds`: there are too many. */
-  | { reply: 'workDone'; id: number; builds?: FrontPoint[] }
+  /** Without `results`: there are too many builds. */
+  | { reply: 'workDone'; id: number; results?: FrontResult[] }
   /** `proven`: no team beats the best one; otherwise the search gave up. */
   | { reply: 'frontsDone'; proven: boolean }
   /** The start ended in `value`, or found no team. */
@@ -70,7 +70,7 @@ export function createSearchHost(
   let local: ReturnType<typeof createLocalSearch> | undefined
   let fronts: ReturnType<typeof createFrontSearch> | undefined
   /** Called with the results of the work that was given away. */
-  let resume: ((builds: FrontPoint[] | undefined) => void) | undefined
+  let resume: ((builds: FrontResult[] | undefined) => void) | undefined
   /** Objective to beat for the front search. */
   let record: number | undefined
   const raise = (value: number | undefined) => {
@@ -133,7 +133,7 @@ export function createSearchHost(
     while (!step.done) {
       const { value } = step
       if (typeof value === 'object') {
-        const results = new Promise<FrontPoint[] | undefined>((resolve) => {
+        const results = new Promise<FrontResult[] | undefined>((resolve) => {
           resume = resolve
         })
         // the receiver counts on from here
@@ -188,15 +188,15 @@ export function createSearchHost(
         })
         return
       case 'results':
-        resume?.(data.builds)
+        resume?.(data.results)
         return
       case 'work': {
         raise(data.record)
         fronts ??= createFrontSearch(current)
-        const builds = await unlessTooMany(() =>
+        const results = await unlessTooMany(() =>
           fronts!.work(data.work, () => record)
         )
-        post({ reply: 'workDone', id: data.id, builds })
+        post({ reply: 'workDone', id: data.id, results })
         return
       }
       case 'start': {
