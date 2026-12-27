@@ -25,6 +25,7 @@ import {
   allArtifactSetKeys,
   allArtifactSlotKeys,
   allSubstatKeys,
+  artMaxLevel,
   artSlotMainKeys,
   charKeyToLocCharKey,
 } from '@genshin-optimizer/gi/consts'
@@ -50,6 +51,7 @@ import {
   ArtifactSetName,
   ArtifactSetTooltip,
   ArtifactSlotToggle,
+  artifactSetRules,
   DataContext,
   getTeamData,
   HitModeToggle,
@@ -69,6 +71,7 @@ import {
   ButtonGroup,
   CardContent,
   Checkbox,
+  CircularProgress,
   FormControlLabel,
   Grid,
   Link,
@@ -96,9 +99,12 @@ import MainStatSelectionCard from '../TabOptimize/Components/MainStatSelectionCa
 import { OptCharacterCard } from '../TabOptimize/Components/OptCharacterCard'
 import OptimizationTargetSelector from '../TabOptimize/Components/OptimizationTargetSelector'
 import StatFilterCard from '../TabOptimize/Components/StatFilterCard'
+import { EquipArtifactsButton } from './EquipArtifactsButton'
 import { LevelFilter } from './LevelFilter'
+import { toBases } from './refitBases'
 import UpgradeOptChartCard from './UpgradeOptChartCard'
-import { canReshape, UpOptCalculatorV2 } from './upOpt'
+import { canReshape, reshapeAffixes, UpOptCalculatorV2 } from './upOpt'
+import { useRefit } from './useRefit'
 
 // artifact button gets its own type so multiple translations can be used
 type AddArtifactButtonProps = Omit<ButtonProps, 'onClick'> & {
@@ -113,6 +119,9 @@ function AddArtifactButton({ onClick }: AddArtifactButtonProps) {
     </Button>
   )
 }
+
+/** A better build that is not worth a notice. */
+const LEAST_SHOWN_GAIN = 1e-4
 
 const filterOptionReducer = (
   state: Partial<FilterOption>,
@@ -148,6 +157,7 @@ export default function TabUpopt() {
     optimizationTarget,
     upOptLevelLow,
     upOptLevelHigh,
+    upOptRefit,
     upOptReshape,
     upOptReshapeRolls,
     upOptDefine,
@@ -273,7 +283,7 @@ export default function TabUpopt() {
 
   const equippedArts = useLoadoutArtifacts(loadoutDatum)
 
-  const upOptCalc = useMemo(() => {
+  const upOptSetup = useMemo(() => {
     const {
       statFilters,
       optimizationTarget,
@@ -284,7 +294,11 @@ export default function TabUpopt() {
       upOptReshapeRolls,
       upOptDefine,
       upOptDefineSubstats,
+      upOptRefit,
       artSetExclusion,
+      artExclusion,
+      excludedLocations,
+      useExcludedArts,
     } = optConfig
 
     if (!optimizationTarget) return
@@ -385,7 +399,6 @@ export default function TabUpopt() {
       .map((art) => database.arts.get(art.id))
       .filter(notEmpty)
       .filter((art) => art.rarity === 5)
-      .filter(respectSexExclusion)
       .filter(
         (art) =>
           art.slotKey === 'flower' ||
@@ -436,14 +449,59 @@ export default function TabUpopt() {
       ({ path: [p] }) => p !== 'dyn'
     )
 
-    return new UpOptCalculatorV2(
+    const minima = valueFilter.map((x) => x.minimum)
+    const reshape = {
+      enabled: upOptReshape,
+      minTotal: upOptReshapeRolls as 2 | 3 | 4,
+    }
+
+    // What the other slots may change to: finished artifacts that the filters of
+    // this page allow, but for the filter of what to upgrade.
+    const locKey = charKeyToLocCharKey(characterKey)
+    const pool = !upOptRefit
+      ? []
+      : database.arts.values.filter(
+          (art) =>
+            art.level === artMaxLevel[art.rarity] &&
+            !teammateArtifactIds.includes(art.id) &&
+            (useExcludedArts || !artExclusion.includes(art.id)) &&
+            (!art.location ||
+              art.location === locKey ||
+              !excludedLocations.includes(art.location)) &&
+            (art.slotKey === 'flower' ||
+              art.slotKey === 'plume' ||
+              !mainStatKeys[art.slotKey]?.length ||
+              mainStatKeys[art.slotKey].includes(art.mainStatKey))
+        )
+    const refitInput = upOptRefit
+      ? {
+          nodes,
+          minima,
+          current: equippedArts,
+          pool,
+          upgrades: artifactsToConsider.flatMap((art) => [
+            ...(art.level < artMaxLevel[art.rarity] ? [{ art }] : []),
+            ...(reshape.enabled && canReshape(art)
+              ? reshapeAffixes(art).map((affixes) => ({
+                  art,
+                  reshape: { affixes, mintotal: reshape.minTotal },
+                }))
+              : []),
+          ]),
+          rules: artifactSetRules(artSetExclusion),
+        }
+      : undefined
+    return {
       nodes,
-      [Number.NEGATIVE_INFINITY, ...valueFilter.map((x) => x.minimum)],
+      minima,
       equippedArts,
       artifactsToConsider,
-      { enabled: upOptReshape, minTotal: upOptReshapeRolls as 2 | 3 | 4 },
-      defineConfig
-    )
+      // in the current build
+      allowedArtifacts: artifactsToConsider.filter(respectSexExclusion),
+      reshape,
+      defineConfig,
+      refitInput,
+    }
     /**
      * WARNING:
      * Due to the violatile nature of the calculations above,
@@ -462,7 +520,32 @@ export default function TabUpopt() {
     filteredArts,
     filterOption,
     equippedArts,
+    teammateArtifactIds,
   ])
+
+  const refit = useRefit(upOptSetup?.refitInput)
+  const { result: refitResult } = refit
+  // Until the builds are found, the upgrades are shown in the current build.
+  const upOptCalc = useMemo(() => {
+    if (!upOptSetup) return
+    const { nodes, minima, equippedArts, reshape, defineConfig, refitInput } =
+      upOptSetup
+    const bases =
+      refitInput && refitResult && toBases(database, refitInput, refitResult)
+    return new UpOptCalculatorV2(
+      nodes,
+      [Number.NEGATIVE_INFINITY, ...minima],
+      equippedArts,
+      bases ? upOptSetup.artifactsToConsider : upOptSetup.allowedArtifacts,
+      reshape,
+      defineConfig,
+      bases
+    )
+  }, [upOptSetup, refitResult, database])
+  const bestGain =
+    refitResult && refitResult.current > 0
+      ? refitResult.value / refitResult.current - 1
+      : 0
 
   /**
    * Sets Define is actually generating candidates for, mapped to the slots they
@@ -678,6 +761,28 @@ export default function TabUpopt() {
                     onClick={() => setArtifactIdToEdit('new')}
                   />
                   <StatFilterCard disabled={false} />
+                  <CardThemed bgt="light">
+                    <CardContent sx={{ display: 'flex', alignItems: 'center' }}>
+                      <FormControlLabel
+                        control={
+                          <Checkbox
+                            checked={upOptRefit}
+                            onChange={(_, upOptRefit) =>
+                              database.optConfigs.set(optConfigId, {
+                                upOptRefit,
+                              })
+                            }
+                          />
+                        }
+                        label={t('upOptRefit.label')}
+                      />
+                      <InfoTooltip
+                        title={
+                          <Typography>{t('upOptRefit.tooltip')}</Typography>
+                        }
+                      />
+                    </CardContent>
+                  </CardThemed>
                   <CardThemed bgt="light">
                     <CardContent>
                       <Stack spacing={1}>
@@ -920,17 +1025,39 @@ export default function TabUpopt() {
                 }}
               />
             </ButtonGroup>
-            <Alert severity="info">
-              <Trans t={t} i18nKey={'upOptInfo'}>
-                The Artifact Upgrader identifies artifacts with high potential
-                to boost the Optimization Target's value, guiding you to
-                artifacts worth leveling up.
-                <br />
-                As it only swaps one artifact at a time, for the best overall
-                build across all artifacts, use the main artifact optimizer.
-              </Trans>
-            </Alert>
-            {Object.values(equippedArts).some((a) => !a) && (
+            {upOptRefit ? (
+              <Alert severity="info">{t('upOptRefit.info')}</Alert>
+            ) : (
+              <Alert severity="info">
+                <Trans t={t} i18nKey={'upOptInfo'}>
+                  The Artifact Upgrader identifies artifacts with high potential
+                  to boost the Optimization Target's value, guiding you to
+                  artifacts worth leveling up.
+                  <br />
+                  As it only swaps one artifact at a time, for the best overall
+                  build across all artifacts, use the main artifact optimizer.
+                </Trans>
+              </Alert>
+            )}
+            {refit.progress !== undefined && (
+              <Alert severity="info" icon={<CircularProgress size={20} />}>
+                {t('upOptRefit.progress', { percent: refit.progress })}
+              </Alert>
+            )}
+            {refit.error !== undefined && (
+              <Alert severity="error">{t('upOptRefit.error')}</Alert>
+            )}
+            {!!refitResult && bestGain >= LEAST_SHOWN_GAIN && (
+              <Alert
+                severity="warning"
+                action={<EquipArtifactsButton artifactIds={refitResult.best} />}
+              >
+                {t('upOptRefit.better', {
+                  percent: (100 * bestGain).toFixed(2),
+                })}
+              </Alert>
+            )}
+            {!upOptRefit && Object.values(equippedArts).some((a) => !a) && (
               <Alert severity="warning">
                 <Trans t={t} i18nKey={'upOptEmptyBuild'}>
                   You're using a partially empty build. Since the Artifact
@@ -982,6 +1109,7 @@ export default function TabUpopt() {
                         upOptCalc={upOptCalc}
                         ix={i}
                         setArtifactIdToEdit={setArtifactIdToEdit}
+                        equippedArts={equippedArts}
                         thresholds={upOptCalc.obj.threshold ?? []}
                         objMax={maxObj0}
                         objMin={minObj0}

@@ -234,7 +234,7 @@ export function elixirDefinition(
   })
 }
 
-function artToStats(art: ICachedArtifact, mainStatMax = true) {
+export function artToStats(art: ICachedArtifact, mainStatMax = true) {
   const stats = {} as DynStat
   stats[art.mainStatKey] = getMainStatValue(
     art.mainStatKey,
@@ -290,5 +290,5 @@ function getSubkeys(art: ICachedArtifact) {
   return { subkeys, stats }
 }
 
-type Build = Record<ArtifactSlotKey, ICachedArtifact | undefined>
+export type Build = Record<ArtifactSlotKey, ICachedArtifact | undefined>
 type weightedNode = { p: number; n: SubstatLevelNode }

@@ -1,4 +1,4 @@
-import { linspace, range } from '@genshin-optimizer/common/util'
+import { linspace } from '@genshin-optimizer/common/util'
 import {
   type ArtifactSetKey,
   type ArtifactSlotKey,
@@ -31,7 +31,7 @@ import { type OptNode, optimize, precompute } from '@genshin-optimizer/gi/wr'
 import { removeSetKeys } from './formulaUtils'
 import { erf } from './mathUtil'
 
-type Build = Record<ArtifactSlotKey, ICachedArtifact | undefined>
+export type Build = Record<ArtifactSlotKey, ICachedArtifact | undefined>
 type MarkovTree = { p: number; n: MarkovNode }[]
 type EvaluatedMarkovTree = {
   result: { p: number; upAvg: number; lower: number; upper: number }
@@ -63,11 +63,11 @@ type DefineConfig = {
   substats: SubstatKey[]
 }
 
-type LevelUpInfo = {
+export type LevelUpInfo = {
   artifactId: string
   type: 'levelUp'
 }
-type ReshapeInfo = {
+export type ReshapeInfo = {
   artifactId: string
   type: 'reshape'
   affixes: SubstatKey[]
@@ -79,6 +79,13 @@ type DefineInfo = {
   slotKey: ArtifactSlotKey
   mainStatKey: MainStatKey
   affixes: SubstatKey[]
+}
+/** The build that each upgrade goes to, if not the current one. */
+export type UpOptBases = {
+  /** The best build without upgrades, which the upgrades are compared with. */
+  best: Build
+  /** Undefined: the upgrade fits in no build. */
+  get: (info: LevelUpInfo | ReshapeInfo) => Build | undefined
 }
 export type UpOptInfo = LevelUpInfo | ReshapeInfo | DefineInfo
 
@@ -92,6 +99,12 @@ export function canReshape(art: ICachedArtifact) {
   if (art.substats.some(({ initialValue }) => initialValue === undefined))
     return false
   return true
+}
+
+/** The pairs of substats that a reshape can guarantee rolls for. */
+export function reshapeAffixes(art: ICachedArtifact): SubstatKey[][] {
+  const keys = art.substats.map(({ key }) => key).filter((key) => key !== '')
+  return keys.flatMap((a, i) => keys.slice(i + 1).map((b) => [a, b]))
 }
 
 /** Yield control back to the browser so it can paint between work chunks. */
@@ -111,6 +124,8 @@ export class UpOptCalculatorV2 {
   defineSetKeys: Partial<Record<ArtifactSlotKey, ArtifactSetKey[]>> = {}
   /** Slots where no set affects the target, so `tryDefine` picked an arbitrary one. */
   defineFallbackSlots: ArtifactSlotKey[] = []
+  /** What matters in `build`, if `obj` is for other builds, too. */
+  private defineReadKeys?: string[]
   fixedIx = 0
   cache: ElixirSimplifiedCache = new Map()
 
@@ -123,12 +138,15 @@ export class UpOptCalculatorV2 {
     build: Build,
     artifacts: ICachedArtifact[],
     reshapeConfig: ReshapeConfig,
-    defineConfig: DefineConfig
+    defineConfig: DefineConfig,
+    private bases?: UpOptBases
   ) {
+    if (bases) build = bases.best
     this.build = build
     // Remove setKey thresholds that are always active/inactive, then optimize the formula tree.
-    nodes = removeSetKeys(nodes, build)
-    nodes = optimize(nodes, {})
+    const buildNodes = optimize(removeSetKeys(nodes, build), {})
+    // Other builds have other sets.
+    nodes = bases ? optimize(nodes, {}) : buildNodes
 
     // Populate threshold[0] with current value. It's a bit convoluted :/
     const buildAsList = Object.values(build).filter((v) => v !== undefined)
@@ -141,6 +159,8 @@ export class UpOptCalculatorV2 {
 
     // Create objective function & set up candidates.
     this.obj = makeObjective(nodes, thresholds)
+    if (bases && defineConfig.enabled)
+      this.defineReadKeys = makeObjective(buildNodes, thresholds).allReadKeys
     artifacts.forEach((art) => {
       this.tryLevelUp(art)
       if (reshapeConfig.enabled) this.tryReshape(art, reshapeConfig.minTotal)
@@ -152,15 +172,24 @@ export class UpOptCalculatorV2 {
     this.calcSlowToIndex(5)
   }
 
+  /** The build that a candidate goes to; its own slot there does not matter. */
+  baseOf(info: UpOptInfo): Build | undefined {
+    if (!this.bases || info.type === 'definition') return this.build
+    return this.bases.get(info)
+  }
+
   tryLevelUp(art: ICachedArtifact) {
     if (!canLevelUp(art)) return
     const info: LevelUpInfo = { artifactId: art.id, type: 'levelUp' }
+    if (!this.baseOf(info)) return
     this.candidates.push(this.fromLevelUpInfo(info, art))
   }
 
   fromLevelUpInfo(info: LevelUpInfo, art: ICachedArtifact) {
     return {
-      ...this.evaluateNodes(levelUpArtifact(art, this.build)),
+      ...this.evaluateNodes(
+        levelUpArtifact(art, this.baseOf(info) ?? this.build)
+      ),
       info,
       evalMode: 'substat' as const,
       id: `${this.candidates.length}`,
@@ -169,28 +198,23 @@ export class UpOptCalculatorV2 {
 
   tryReshape(art: ICachedArtifact, mintotal: number) {
     if (!canReshape(art)) return
-    const substatKeys = art.substats
-      .map(({ key }) => key)
-      .filter((key) => key !== '')
-
-    const ixPairs = range(0, substatKeys.length - 1).flatMap((i) =>
-      range(i + 1, substatKeys.length - 1).map((j) => [i, j] as const)
-    )
-    ixPairs.forEach(([i, j]) => {
-      const affixes = [substatKeys[i], substatKeys[j]]
+    reshapeAffixes(art).forEach((affixes) => {
       const info: ReshapeInfo = {
         artifactId: art.id,
         type: 'reshape',
         affixes,
         mintotal,
       }
+      if (!this.baseOf(info)) return
       this.candidates.push(this.fromReshapeInfo(info, art))
     })
   }
 
   fromReshapeInfo(info: ReshapeInfo, art: ICachedArtifact) {
     return {
-      ...this.evaluateNodes(dustReshape({ art, ...info }, this.build)),
+      ...this.evaluateNodes(
+        dustReshape({ art, ...info }, this.baseOf(info) ?? this.build)
+      ),
       info,
       evalMode: 'substat' as const,
       id: `${this.candidates.length}`,
@@ -201,7 +225,7 @@ export class UpOptCalculatorV2 {
     allArtifactSlotKeys.forEach((slotKey) => {
       const { setKeys, mainStats } = setSlotMainStatKeys[slotKey]
       let validSetKeys = setKeys.filter((setKey) =>
-        this.obj.allReadKeys.includes(setKey)
+        (this.defineReadKeys ?? this.obj.allReadKeys).includes(setKey)
       )
       if (!validSetKeys.length && setKeys.length > 0) {
         console.warn(`Picking ${setKeys[0]} b/c none of them matter.`)

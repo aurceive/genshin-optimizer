@@ -30,6 +30,14 @@
   "upOptInfo": "The Artifact Upgrader identifies artifacts with high potential to boost the Optimization Target's value, guiding you to artifacts worth leveling up.<br/>As it only swaps one artifact at a time, for the best overall build across all artifacts, use the main artifact optimizer.",
   "upOptEmptyBuild": "You're using a partially empty build. Since the Artifact Upgrader only swaps artifacts individually, completing a set is unlikely. It's recommended to begin with a base build, preferably generated from the main Optimizer.",
   "upOptShowingNum": "Showing {{count}} out of {{value}} Artifacts",
+  "upOptRefit": {
+    "label": "Change other slots, too",
+    "tooltip": "For each upgrade, finds the finished artifacts that go best with it in the other four slots, so that it can complete a set or free a slot for an off-set piece. Teammates' artifacts are not used.",
+    "info": "The Artifact Upgrader identifies artifacts with high potential to boost the Optimization Target's value, guiding you to artifacts worth leveling up. The other slots may change to finished artifacts, and each upgrade shows which. Upgrades that need two unfinished artifacts at once are not found.",
+    "progress": "Looking for the best builds around each upgrade: {{percent}}%. Until then, upgrades are shown in the current build.",
+    "error": "The search for builds failed. Upgrades are shown in the current build.",
+    "better": "Your finished artifacts already make a build that is {{percent}}% better than the current one. The increases below are compared with that build."
+  },
   "upOptReshape": {
     "label": "Reshape",
     "tooltip": "Evaluate level 20 artifacts as reshape candidates. Each eligible artifact is scored once per substat pair, for 6 total combinations.<br/>Note: This requires importing your data using <4>Irminsul</4>",
@@ -61,7 +69,8 @@
     "estimatedDist": "Estimated Distribution",
     "currentTarget": "Current Target",
     "currentLine": "Current Target Value",
-    "averageLine": "Average Increase"
+    "averageLine": "Average Increase",
+    "alsoChange": "Also change:"
   },
   "excludeArt": {
     "title_exclude": "Excluded Artifacts",
