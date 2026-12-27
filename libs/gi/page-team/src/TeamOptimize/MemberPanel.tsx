@@ -6,24 +6,18 @@ import { useBoolState } from '@genshin-optimizer/common/react-util'
 import { CardThemed } from '@genshin-optimizer/common/ui'
 import { charKeyToLocCharKey } from '@genshin-optimizer/gi/consts'
 import type { LoadoutDatum } from '@genshin-optimizer/gi/db'
-import type { TeamCharacterContextObj } from '@genshin-optimizer/gi/db-ui'
 import {
-  CharacterContext,
   TeamCharacterContext,
-  useCharacter,
   useDatabase,
   useDBMeta,
   useTeam,
-  useTeamChar,
 } from '@genshin-optimizer/gi/db-ui'
 import { getCharStat } from '@genshin-optimizer/gi/stats'
-import type { dataContextObj } from '@genshin-optimizer/gi/ui'
 import {
   CharacterName,
   DataContext,
   DocumentDisplay,
   FormulaDataWrapper,
-  useTeamDataNoContext,
   WeaponCardTile,
   WeaponName,
   WeaponSwapModal,
@@ -48,6 +42,7 @@ import BonusStatsCard from '../CharacterDisplay/Tabs/TabOptimize/Components/Bonu
 import MainStatSelectionCard from '../CharacterDisplay/Tabs/TabOptimize/Components/MainStatSelectionCard'
 import StatFilterCard from '../CharacterDisplay/Tabs/TabOptimize/Components/StatFilterCard'
 import { memberPool } from './inputSummary'
+import MemberContexts from './MemberContexts'
 
 type Props = {
   teamId: string
@@ -63,37 +58,12 @@ type Props = {
  * the same contexts as on the character's tab.
  */
 export default function MemberPanel(props: Props) {
-  const { teamId, loadout } = props
-  const { teamCharId } = loadout
-  const team = useTeam(teamId)
-  const teamChar = useTeamChar(teamCharId)!
-  const character = useCharacter(teamChar.key)
-  const teamData = useTeamDataNoContext(teamId, teamCharId)
-  const data = teamData?.[teamChar.key]?.target
-  const dataContext: dataContextObj | undefined = useMemo(
-    () =>
-      data && teamData ? { data, teamData, compareData: undefined } : undefined,
-    [data, teamData]
-  )
-  const teamCharacterContext: TeamCharacterContextObj | undefined = useMemo(
-    () => team && { teamId, team, teamCharId, teamChar, loadoutDatum: loadout },
-    [teamId, team, teamCharId, teamChar, loadout]
-  )
-  const characterContext = useMemo(
-    () => character && { character },
-    [character]
-  )
-  if (!dataContext || !teamCharacterContext || !characterContext) return null
   return (
-    <CharacterContext.Provider value={characterContext}>
-      <TeamCharacterContext.Provider value={teamCharacterContext}>
-        <DataContext.Provider value={dataContext}>
-          <FormulaDataWrapper>
-            <PanelContent {...props} />
-          </FormulaDataWrapper>
-        </DataContext.Provider>
-      </TeamCharacterContext.Provider>
-    </CharacterContext.Provider>
+    <MemberContexts teamId={props.teamId} loadout={props.loadout}>
+      <FormulaDataWrapper>
+        <PanelContent {...props} />
+      </FormulaDataWrapper>
+    </MemberContexts>
   )
 }
 

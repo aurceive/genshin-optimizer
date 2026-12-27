@@ -35,18 +35,25 @@ export type MemberInput = {
 }
 
 /** The members as the team search sees them. */
-function searchMembers(database: ArtCharDatabase, teamId: string) {
+export function searchMembers(database: ArtCharDatabase, teamId: string) {
   return (database.teams.get(teamId)?.loadoutData ?? []).flatMap((loadout) => {
     const teamChar = loadout && database.teamChars.get(loadout.teamCharId)
     const config: OptConfig | undefined =
       teamChar && database.optConfigs.get(teamChar.optConfigId)
     return loadout && teamChar && config
-      ? [{ teamCharId: loadout.teamCharId, characterKey: teamChar.key, config }]
+      ? [
+          {
+            loadout,
+            teamCharId: loadout.teamCharId,
+            characterKey: teamChar.key,
+            config,
+          },
+        ]
       : []
   })
 }
 
-const teamFilters = (
+export const teamFilters = (
   database: ArtCharDatabase,
   teamId: string,
   members: ReturnType<typeof searchMembers>

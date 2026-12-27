@@ -92,6 +92,13 @@ it('has the minimum stats of that member only', () => {
   const { nodes, minima } = compileUpgradeTarget(db, teamId, ids[0], target)
   expect(nodes).toHaveLength(2)
   expect(minima).toEqual([1.1])
+  // the minima of the team come before those of the member
+  const limited = compileUpgradeTarget(db, teamId, ids[0], target, [
+    { target: { expression }, minimum: 5 },
+  ])
+  expect(limited.nodes).toHaveLength(3)
+  expect(limited.nodes[2]).toEqual(nodes[1])
+  expect(limited.minima).toEqual([5, 1.1])
 })
 
 it('compiles in a worker, or says what is wrong', async () => {

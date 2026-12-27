@@ -2,11 +2,12 @@ import {
   useDataManagerEntries,
   useDataManagerValues,
 } from '@genshin-optimizer/common/database-ui'
+import { CardThemed } from '@genshin-optimizer/common/ui'
 import type { TeamOptimizeSettings } from '@genshin-optimizer/gi/db'
 import { useDatabase, useDBMeta, useTeam } from '@genshin-optimizer/gi/db-ui'
 import { CharacterName } from '@genshin-optimizer/gi/ui'
-import { Alert, Box, Grid, Typography } from '@mui/material'
-import { memo, useCallback, useMemo } from 'react'
+import { Alert, Box, Grid, Tab, Tabs, Typography } from '@mui/material'
+import { memo, useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import ArtifactFiltersCardBase from './ArtifactFiltersCard'
 import AssumedLevelCard from './AssumedLevelCard'
@@ -18,6 +19,7 @@ import SearchSettingsCard from './SearchSettingsCard'
 import TeamTargetsCardBase from './TeamTargetsCard'
 import { emptySettings } from './targets'
 import { useTeamSearch } from './teamSearch'
+import UpgradeSection from './UpgradeSection'
 
 // These cards calculate whole teams: they must not render again unless their own
 // data changes.
@@ -42,6 +44,7 @@ function TeamOptimizePage({ teamId }: { teamId: string }) {
     (run) =>
       !!run?.running && run.database === database && run.teamId === teamId
   )
+  const [task, setTask] = useState<'builds' | 'upgrades'>('builds')
   const settings = team.teamOptimize ?? emptySettings
   const setSettings = useCallback(
     (teamOptimize: TeamOptimizeSettings) => {
@@ -113,10 +116,30 @@ function TeamOptimizePage({ teamId }: { teamId: string }) {
           <TeamTargetsCard teamId={teamId} disabled={running} />
         </Grid>
       </Grid>
-      <SearchSection
+      <CardThemed bgt="light">
+        <Tabs
+          value={task}
+          onChange={(_, task) => setTask(task)}
+          variant="fullWidth"
+        >
+          <Tab value="builds" label={t('teamOptimizer.tasks.builds')} />
+          <Tab value="upgrades" label={t('teamOptimizer.tasks.upgrades')} />
+        </Tabs>
+      </CardThemed>
+      {task === 'builds' && (
+        <SearchSection
+          teamId={teamId}
+          settings={settings}
+          onSettings={setSettings}
+        />
+      )}
+      {/* stays, so that its results do */}
+      <UpgradeSection
         teamId={teamId}
         settings={settings}
         onSettings={setSettings}
+        disabled={running}
+        hidden={task !== 'upgrades'}
       />
     </Box>
   )
