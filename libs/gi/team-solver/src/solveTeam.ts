@@ -1,5 +1,5 @@
 import { BOUND_TOLERANCE } from './bounds.js'
-import type { FrontPoint, FrontWork, SearchStage } from './frontSearch.js'
+import type { FrontResult, FrontWork, SearchStage } from './frontSearch.js'
 import {
   reachesMinima,
   type Team,
@@ -112,11 +112,11 @@ export async function* solveTeam(
   const workers: SearchPort[] = []
   /** What each worker is doing; undefined once it is free. */
   const jobs: ('prepare' | 'fronts' | 'work' | 'start' | undefined)[] = []
-  /** Plans in the part of the shared work that each worker does. */
+  /** How many parts are in the piece of the shared work that each worker does. */
   const plansOf: number[] = []
   /** Work that the front search waits for. */
   let shared:
-    | { parts: FrontWork[]; left: number; builds: FrontPoint[] }
+    | { parts: FrontWork[]; left: number; results: FrontResult[] }
     | undefined
   /** Tells parts of the current work from those of work that was given up. */
   let sharedId = 0
@@ -152,7 +152,7 @@ export async function* solveTeam(
       } else if (shared?.parts.length) {
         jobs[id] = 'work'
         const work = shared.parts.shift()!
-        plansOf[id] = work.plans.length
+        plansOf[id] = work.parts.length
         workers[id].postMessage({ command: 'work', id: sharedId, work, record })
       } else if ((id || fronts !== 'searching') && wantsStart()) {
         running++
@@ -166,11 +166,11 @@ export async function* solveTeam(
     for (let i = 0; i < wanted && workers.length < threads; i++) launch()
   }
   /** The front search goes on with what became of the work it gave away. */
-  function finishShared(builds: FrontPoint[] | undefined) {
+  function finishShared(results: FrontResult[] | undefined) {
     shared = undefined
     sharedId++
     jobs[0] = 'fronts'
-    workers[0].postMessage({ command: 'results', builds })
+    workers[0].postMessage({ command: 'results', results })
   }
   function receive(from: number, reply: SearchReply) {
     switch (reply.reply) {
@@ -191,13 +191,17 @@ export async function* solveTeam(
         stage = reply.stage
         return
       case 'share': {
-        const { plans, ...work } = reply.work
-        const count = Math.min(plans.length, threads * PARTS_PER_THREAD)
-        const parts = Array.from({ length: count }, (_, i) => ({
-          ...work,
-          plans: plans.filter((_, k) => k % count === i),
-        }))
-        shared = { parts, left: count, builds: [] }
+        const { work } = reply
+        const count = Math.min(work.parts.length, threads * PARTS_PER_THREAD)
+        const parts = Array.from(
+          { length: count },
+          (_, i) =>
+            ({
+              ...work,
+              parts: work.parts.filter((_, k) => k % count === i),
+            }) as FrontWork
+        )
+        shared = { parts, left: count, results: [] }
         // until then this worker takes a part like the others
         jobs[from] = undefined
         return
@@ -206,11 +210,11 @@ export async function* solveTeam(
         // the front search may have gone on in this worker already
         if (jobs[from] === 'work') jobs[from] = undefined
         if (!shared || reply.id !== sharedId) return
-        if (!reply.builds) return finishShared(undefined)
-        for (const build of reply.builds) shared.builds.push(build)
+        if (!reply.results) return finishShared(undefined)
+        for (const result of reply.results) shared.results.push(result)
         if (stage?.done !== undefined)
           stage = { ...stage, done: stage.done + plansOf[from] }
-        if (!--shared.left) finishShared(shared.builds)
+        if (!--shared.left) finishShared(shared.results)
         return
       case 'startDone':
         starts.finish(reply.value)

@@ -28,6 +28,8 @@ export type BuildGoal = {
     /** Bound of the goal, given bounds of its targets. */
     limit: (targets: Float64Array) => number
   }
+  /** Whether builds with these set counts are wanted at all. */
+  accepts?: (counts: Float64Array) => boolean
   /** Builds whose bound does not exceed this are not wanted. */
   threshold: () => number
   /** Called with each build and its inputs, which the next call overwrites. */
@@ -37,6 +39,8 @@ export type BuildGoal = {
    * Finds good builds quickly, but may miss the best ones.
    */
   beam?: number
+  /** With `beam`: how many plans to try, those with the highest bounds. */
+  beamPlans?: number
 }
 
 const SLOTS = 5
@@ -51,10 +55,16 @@ const EFFORT = 300
  */
 const WIDE = 2000
 const WIDE_SHARE = 0.7
+/** Builds left from which on it pays to compute linear bounds again. */
+const RENEW = 30
 /** How often the bound of a plan is tightened. */
 const ROOT_STEPS = 4
 /** Plans tried when only a good build is needed. */
 const BEAM_PLANS = 40
+
+/** Plans with more builds than this are done in so many pieces. */
+const LARGE = 1e7
+const PIECES = 24
 
 /** Groups of this many pieces are filled slot by slot. */
 const NAMED = 3
@@ -87,6 +97,16 @@ type Part = Box & {
   /** The set of each alternative if its pieces must be counted, or ''. */
   counted?: string[]
 }
+/**
+ * Linear bounds of targets and of their logarithms, one of each by target. What
+ * is known is in `base`, `scores[s]` has a row of every part s for each bound,
+ * and `most[s]` the most that the parts s, s + 1, ... add.
+ */
+type LinearBounds = {
+  base: Float64Array
+  scores: Float64Array[]
+  most: Float64Array[]
+}
 type Claim = { set: string; input: number; pieces: number }
 /** Builds to enumerate, in plain data so that another thread can do it. */
 export type Plan = {
@@ -96,6 +116,8 @@ export type Plan = {
   /** The set of each slot or group, undefined for any other set. */
   sets: readonly (string | undefined)[]
   bound: number
+  /** Only every `of`-th alternative of the first part, from `from` on. */
+  slice?: { from: number; of: number }
   /** Likely stats of parts s, s + 1, ... in a good build, for every s. */
   typical: Float64Array[]
 }
@@ -168,12 +190,13 @@ export function createBuildSearch(
     const readCounts = [...counts].flatMap(([set, input]) =>
       goal.inputs.includes(input) ? [{ set, input }] : []
     )
-    /** The set counts of a plan. */
-    function claim(plan: readonly Claim[]) {
+    /** Sets the set counts of a plan; false if such builds are not wanted. */
+    function claim(plan: readonly Claim[]): boolean {
       for (const values of [lo, hi, boxLo, boxHi]) {
         for (const input of counts.values()) values[input] = 0
         for (const { input, pieces } of plan) values[input] = pieces
       }
+      return goal.accepts?.(lo) ?? true
     }
     /** Bound of the builds with these stats so far and at most this rest. */
     function boundOf(
@@ -191,18 +214,18 @@ export function createBuildSearch(
     }
     /**
      * Bounds that see how the stats of one artifact combine, where `boundOf`
-     * takes the best of every stat: for the builds with these stats so far, the
-     * given row of the next part and any rows of the parts after it, which are
-     * tightest where these add up to the `typical` stats.
+     * takes the best of every stat: for the builds with these stats so far and
+     * any rows of the parts from `first` on. They are tightest where these add
+     * up to the `typical` stats, and hold as well after some of the parts.
      */
     function linearBounds(
       row: ArrayLike<number>,
-      next: Part,
-      after: readonly Part[],
+      parts: readonly Part[],
+      first: number,
       restLo: ArrayLike<number>,
       restHi: ArrayLike<number>,
       typical: ArrayLike<number>
-    ): ((i: number) => number) | undefined {
+    ): LinearBounds | undefined {
       const { linear } = goal
       // without stats there is nothing to combine
       if (!linear || !d) return undefined
@@ -214,43 +237,62 @@ export function createBuildSearch(
       const forms = linear.forms(boxLo, boxHi, point)
       const { targets, stride } = linear
       const count = 2 * targets
-      const constants = new Float64Array(count)
-      const weights = new Float64Array(count * d)
-      for (let t = 0; t < count; t++) {
-        let total = forms[t * stride]
-        for (let k = 0; k < d; k++) {
-          const w = forms[t * stride + 1 + inputs[k]]
-          weights[t * d + k] = w
-          total += w * row[k]
-        }
-        for (const { data } of after) {
+      const base = new Float64Array(count)
+      const scores: Float64Array[] = []
+      const most: Float64Array[] = []
+      most[parts.length] = new Float64Array(count)
+      for (let s = parts.length - 1; s >= first; s--) {
+        const { data, ids } = parts[s]
+        const size = ids.length
+        scores[s] = new Float64Array(count * size)
+        most[s] = new Float64Array(count)
+        for (let t = 0; t < count; t++) {
           let best = Number.NEGATIVE_INFINITY
-          for (let i = 0; i < data.length; i += d) {
+          for (let i = 0; i < size; i++) {
             let score = 0
             for (let k = 0; k < d; k++)
-              score += weights[t * d + k] * data[i + k]
+              score += forms[t * stride + 1 + inputs[k]] * data[i * d + k]
+            scores[s][t * size + i] = score
             if (score > best) best = score
           }
-          total += best
-        }
-        if (Number.isFinite(total)) constants[t] = total
-        else {
-          // no linear bound of this target
-          constants[t] = Number.POSITIVE_INFINITY
-          weights.fill(0, t * d, (t + 1) * d)
+          most[s][t] = most[s + 1][t] + best
         }
       }
-      const values = new Float64Array(targets)
-      return (i) => {
-        for (let t = 0; t < count; t++) {
-          let total = constants[t]
-          for (let k = 0; k < d; k++)
-            total += weights[t * d + k] * next.data[i * d + k]
-          if (t < targets) values[t] = total
-          else
-            values[t - targets] = Math.min(values[t - targets], Math.exp(total))
+      for (let t = 0; t < count; t++) {
+        base[t] = forms[t * stride]
+        for (let k = 0; k < d; k++)
+          base[t] += forms[t * stride + 1 + inputs[k]] * row[k]
+      }
+      return { base, scores, most }
+    }
+    const targetBounds = new Float64Array(goal.linear?.targets ?? 0)
+    /** Bound of the builds that go on with row i of part s. */
+    function linearBound(
+      { base, scores, most }: LinearBounds,
+      s: number,
+      i: number
+    ) {
+      const targets = targetBounds.length
+      const size = scores[s].length / (2 * targets)
+      for (let t = 0; t < 2 * targets; t++) {
+        let total = base[t] + scores[s][t * size + i] + most[s + 1][t]
+        // no linear bound of this target
+        if (!Number.isFinite(total)) total = Number.POSITIVE_INFINITY
+        if (t < targets) targetBounds[t] = total
+        else {
+          const bound = Math.exp(total)
+          if (bound < targetBounds[t - targets])
+            targetBounds[t - targets] = bound
         }
-        return linear.limit(values)
+      }
+      return goal.linear!.limit(targetBounds)
+    }
+    /** The same bounds once row i of part s is taken. */
+    const goOn = (bounds: LinearBounds, s: number, i: number): LinearBounds => {
+      const size = bounds.scores[s].length / bounds.base.length
+      return {
+        ...bounds,
+        base: bounds.base.map((x, t) => x + bounds.scores[s][t * size + i]),
       }
     }
     /**
@@ -329,7 +371,7 @@ export function createBuildSearch(
      * start; `limits` says how many thresholds each counted set may reach.
      */
     function run(
-      { claims, bound, typical }: Plan,
+      { claims, bound, typical, slice }: Plan,
       parts: readonly Part[],
       words: number,
       mask: Int32Array | undefined,
@@ -362,28 +404,39 @@ export function createBuildSearch(
         for (let k = 0; k < d; k++) lo[inputs[k]] = row[k]
         goal.found(ids, lo)
       }
-      /** All completions of one partial build. */
+      /** Builds that the parts s, s + 1, ... make up. */
+      const sizes = [1]
+      for (const { ids } of [...parts].reverse())
+        sizes.unshift(sizes[0] * ids.length)
+      /**
+       * All completions of one partial build. The bounds of a shorter one hold
+       * for it; tighter ones take long and are computed for many builds only.
+       */
       function finish(
         s: number,
         row: Float64Array,
         list: readonly string[],
         masks: Int32Array,
-        held: ReadonlyMap<string, number>
+        held: ReadonlyMap<string, number>,
+        known?: LinearBounds
       ) {
         const part = parts[s]
-        const linear = linearBounds(
-          row,
-          part,
-          parts.slice(s + 1),
-          restLo[s],
-          restHi[s],
-          typical[s]
-        )
         const last = s === parts.length - 1
+        let rows: number[] = []
+        for (let i = 0; i < part.ids.length; i++)
+          if (
+            free(part, i, masks, 0) &&
+            (!known || hopeful(linearBound(known, s, i)))
+          )
+            rows.push(i)
+        let linear = known
+        if (rows.length * sizes[s + 1] >= RENEW) {
+          linear = linearBounds(row, parts, s, restLo[s], restHi[s], typical[s])
+          if (linear)
+            rows = rows.filter((i) => hopeful(linearBound(linear!, s, i)))
+        }
         const next = new Float64Array(d)
-        for (let i = 0; i < part.ids.length; i++) {
-          if (linear && !hopeful(linear(i))) continue
-          if (!free(part, i, masks, 0)) continue
+        for (const i of rows) {
           const holds = holding(held, part.counted?.[i] ?? '')
           if (!holds) continue
           for (let k = 0; k < d; k++) next[k] = row[k] + part.data[i * d + k]
@@ -393,12 +446,13 @@ export function createBuildSearch(
           else
             finish(
               s + 1,
-              next,
+              next.slice(),
               ids,
               part.masks
                 ? masks.map((x, w) => x | part.masks![i * words + w])
                 : masks,
-              holds
+              holds,
+              linear && goOn(linear, s, i)
             )
         }
       }
@@ -424,8 +478,8 @@ export function createBuildSearch(
           const row = layer.data.subarray(p * d, (p + 1) * d)
           const linear = linearBounds(
             row,
-            part,
-            rest,
+            parts,
+            s,
             restLo[s],
             restHi[s],
             typical[s]
@@ -435,7 +489,8 @@ export function createBuildSearch(
             { held: ReadonlyMap<string, number>; id: number } | undefined
           >()
           for (let i = 0; i < part.ids.length; i++) {
-            const tighter = linear?.(i)
+            if (slice && !s && i % slice.of !== slice.from) continue
+            const tighter = linear && linearBound(linear, s, i)
             if (tighter !== undefined && !hopeful(tighter)) continue
             if (!free(part, i, taken, p)) continue
             const set = part.counted?.[i] ?? ''
@@ -513,10 +568,20 @@ export function createBuildSearch(
         report(list, layer.data.subarray(i * d, (i + 1) * d))
       })
     }
+    /** The plan, in several pieces if it has very many builds. */
+    function pieces(plan: Plan, parts: readonly Part[]): Plan[] {
+      const builds = parts.reduce((x, { ids }) => x * ids.length, 1)
+      const of = Math.min(parts[0].ids.length, PIECES)
+      if (goal.beam !== undefined || builds < LARGE || of < 2) return [plan]
+      return Array.from({ length: of }, (_, from) => ({
+        ...plan,
+        slice: { from, of },
+      }))
+    }
     function best(plans: Plan[]) {
       plans.sort((a, b) => b.bound - a.bound)
       if (goal.beam !== undefined)
-        plans.length = Math.min(plans.length, BEAM_PLANS)
+        plans.length = Math.min(plans.length, goal.beamPlans ?? BEAM_PLANS)
       return plans
     }
     return {
@@ -528,6 +593,7 @@ export function createBuildSearch(
       rootBound,
       hopeful,
       run,
+      pieces,
       best,
     }
   }
@@ -614,12 +680,13 @@ export function createBuildSearch(
     function plans() {
       const plans: Plan[] = []
       const add = (claims: Claim[]) => {
-        claim(claims)
+        if (!claim(claims)) return
         for (const sets of claimedSlots(claims)) {
           const parts = partsOf(sets)
           if (!parts[0].ids.length) continue
           const root = rootBound(parts)
-          if (search.hopeful(root.bound)) plans.push({ claims, sets, ...root })
+          if (search.hopeful(root.bound))
+            plans.push(...search.pieces({ claims, sets, ...root }, parts))
         }
       }
       const claims = readCounts.flatMap(({ set, input }) =>
@@ -786,17 +853,19 @@ export function createBuildSearch(
               .map((set) => [...named, set]),
           ])
         for (const named of choices) {
-          const parts = partsOf(split, named)
-          if (!parts[0].ids.length) continue
           const claims = named.flatMap((set, g) =>
             set !== undefined && hasBonus(set, groups[g].length)
               ? [{ set, input: inputOf.get(set)!, pieces: groups[g].length }]
               : []
           )
-          claim(claims)
+          if (!claim(claims)) continue
+          const parts = partsOf(split, named)
+          if (!parts[0].ids.length) continue
           const root = rootBound(parts)
           if (search.hopeful(root.bound))
-            plans.push({ claims, split, sets: named, ...root })
+            plans.push(
+              ...search.pieces({ claims, split, sets: named, ...root }, parts)
+            )
         }
       })
       return search.best(plans)

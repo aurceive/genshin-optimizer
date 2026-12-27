@@ -12,6 +12,7 @@ describe('front search', () => {
     async (memberCount, perSlot, cases) => {
       let branches = 0
       let found = 0
+      let byState = 0
       for (let seed = 1; seed <= cases; seed++) {
         // the test runner needs to hear from this thread
         await new Promise((resolve) => setTimeout(resolve, 0))
@@ -31,10 +32,19 @@ describe('front search', () => {
 
         // from nothing, from a weaker team and from the best one
         const weaker = values[Math.floor(next() * values.length)]?.[0]
-        for (const start of new Set([undefined, weaker, best])) {
+        const starts = [...new Set([undefined, weaker, best])]
+        // by set bonuses whenever that is possible, and as small targets are
+        const ways = [0, undefined]
+        for (const [start, way] of starts.flatMap((start) =>
+          ways.map((way) => [start, way] as const)
+        )) {
           let record = start
-          const search = createFrontSearch(model)!.search
+          const search = createFrontSearch(model, way)!.search
+          let inStates = false
           for (const limit of search({
+            onStage: ({ stage }) => {
+              if (stage === 'states') inStates = true
+            },
             record: () => record,
             onTeam: (team) => {
               expect(new Set(team.flat()).size).toBe(5 * memberCount)
@@ -52,12 +62,15 @@ describe('front search', () => {
             if (best !== undefined)
               expect(limit).toBeGreaterThanOrEqual(best - 1e-9 * Math.abs(best))
           }
+          if (inStates) byState++
           if (best === undefined) expect(record).toBeUndefined()
           else expect(record).toBeCloseTo(best, 6)
         }
         if (best !== undefined) found++
       }
       expect(found).toBeGreaterThan(cases / 3)
+      // both ways to search are covered
+      expect(byState).toBeGreaterThan(0)
       // the search really had to settle shared artifacts
       expect(branches).toBeGreaterThan(0)
     },

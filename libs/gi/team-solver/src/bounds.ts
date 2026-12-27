@@ -631,14 +631,14 @@ function relu(z){return z>0?z:0}
 function softplus(z){return z>0?z+Math.log1p(Math.exp(-z)):Math.log1p(Math.exp(z))}
 const mid=new Float64Array(${n}),rad=new Float64Array(${n}),at=new Float64Array(${n});
 const all=new Float64Array(${expressions.length});
-let lo,hi,out;
+let lo,hi,out,computed=false;
 const seen=new Float64Array(${2 * others.length}).fill(NaN);
 ${functions('steady', steadyParts)}
 ${functions('part', parts)}
 return function(low,high,point){
 lo=low;hi=high;out=new Float64Array(${(forms.length + logForms.length) * (n + 1)});
 for(let k=0;k<${n};k++){mid[k]=(lo[k]+hi[k])/2;rad[k]=(hi[k]-lo[k])/2;at[k]=point?point[k]-mid[k]:0}
-let same=true;
+let same=computed;computed=true;
 ${others.map((k, i) => `if(seen[${2 * i}]!==lo[${k}]||seen[${2 * i + 1}]!==hi[${k}]){same=false;seen[${2 * i}]=lo[${k}];seen[${2 * i + 1}]=hi[${k}]}`).join('\n')}
 if(!same){${calls('steady', steadyParts)}}
 ${calls('part', parts)}

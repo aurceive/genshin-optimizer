@@ -128,6 +128,7 @@
     "stage": {
       "minima": "Checking whether the minimums can be reached",
       "draft": "Looking for a good team to start with",
+      "states": "Comparing set bonuses",
       "ranges": "Finding what the builds can reach at most",
       "builds": "Going through all promising builds",
       "conflicts": "Sorting out teams whose members need the same artifact",

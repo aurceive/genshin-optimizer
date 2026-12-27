@@ -16,6 +16,7 @@ import type { TeamModel } from './model.js'
 import { inputDirections } from './monotonicity.js'
 import { paretoRows } from './pareto.js'
 import type { Team } from './problem.js'
+import { createSetStates, type SetChoice, type SetState } from './setStates.js'
 
 /** A build and what the targets read of it. */
 export type FrontPoint = { ids: string[]; out: Float64Array }
@@ -25,12 +26,22 @@ type FrontTree = {
   hi: Float64Array
   point?: FrontPoint
   parts?: [FrontTree, FrontTree]
+  /** Greatest share of these points in the bound of a `SetState`. */
+  share: number
 }
 /** Partial builds kept when only a good build is needed. */
 const BEAM = 30
 /** The same, and the parts to split, when only some good team is needed. */
 const DRAFT_BEAM = 100
 const DRAFT_STEPS = 200
+/** The same for the most promising set bonuses, and how many of them. */
+const STATE_DRAFT_STEPS = 50
+const DRAFT_STATES = 4
+/**
+ * With this many outputs of all members or more, the search goes by set bonuses,
+ * see `createSetStates`. With few outputs that takes longer than it saves.
+ */
+const MANY_OUTPUTS = 20
 /** How far, relative to its bound, an unseen part is put behind others. */
 const DELAY = 1e-10
 
@@ -51,7 +62,7 @@ export type Range = { lo: Float64Array; hi: Float64Array }
 export type SearchSteps<T = void> = Generator<
   number | undefined | FrontWork,
   T,
-  FrontPoint[] | undefined
+  FrontResult[] | undefined
 >
 /** Every member's build, by its point on the front. */
 type Combination = { value: number; points: FrontPoint[] }
@@ -62,6 +73,8 @@ export type SearchStage = {
     | 'minima'
     /** Builds of a member for a first good team. */
     | 'draft'
+    /** What teams reach at most, by the set bonuses of their members. */
+    | 'states'
     /** What the builds of a member reach at most. */
     | 'ranges'
     /** All builds of a member that may be part of a better team. */
@@ -86,15 +99,25 @@ export type FrontSearchOptions = {
   log?: (message: string) => void
 }
 
-/** A part of the search for one front, for `FrontSearch.work`. */
-export type FrontWork = {
+/** A part of the search that another thread can do, see `work`. */
+export type FrontWork = BuildWork | StateWork
+/** What came out of it: builds, or states if the work was about these. */
+export type FrontResult = FrontPoint | SetState
+/** A part of the search for one front. */
+type BuildWork = {
+  /** Only builds with the set bonuses of this state. */
+  state?: SetState
   member: number
   banned: ReadonlySet<string>
   /** What the outputs of every member can be. */
   ranges: readonly Range[]
   beam?: number
-  plans: Plan[]
+  parts: Plan[]
 }
+/** Builds to start from with certain set bonuses, or the bounds near those. */
+type StateWork =
+  | { states: 'reference'; parts: SetChoice[] }
+  | { states: 'tops'; parts: SetState[] }
 
 /**
  * Exact search over whole builds instead of single artifacts.
@@ -117,7 +140,10 @@ export type FrontWork = {
  * Returns undefined for models it does not support; the search throws a
  * `RangeError` when a front grows too large to go on.
  */
-export function createFrontSearch(model: TeamModel) {
+export function createFrontSearch(
+  model: TeamModel,
+  manyOutputs = MANY_OUTPUTS
+) {
   if (!model.thresholdCounts) return undefined
   const { directions, keys, memberOf } = model
   const memberCount = model.pools.length
@@ -184,6 +210,8 @@ export function createFrontSearch(model: TeamModel) {
       if (out[2 * c + 3] < floors[c]) return Number.NEGATIVE_INFINITY
     return Number.isNaN(out[1]) ? Number.POSITIVE_INFINITY : out[1]
   }
+  const inputsOf = (m: number) =>
+    [...contributes[m]].filter((k) => directions[k] !== 0)
   /** The inputs of a member that are not set counts. */
   function statsOf(m: number): ReadonlySet<number> {
     const counts = new Set(model.countInputs(m).map(({ input }) => input))
@@ -203,6 +231,29 @@ export function createFrontSearch(model: TeamModel) {
       true
     )
   )
+  // The bounds of teams with certain set bonuses know nothing about minima.
+  const states =
+    floors.length || total < manyOutputs
+      ? undefined
+      : createSetStates({
+          model,
+          outputs,
+          objective: joint[0],
+          outputOf: (path) => JSON.parse(path),
+          outputValues,
+          valueOf(list) {
+            const all = Float64Array.from(
+              list.flatMap((out) => Array.from(out))
+            )
+            return jointValues(all, all)[1]
+          },
+          keyIndex,
+          boxLo,
+          boxHi,
+          statsOf,
+          inputsOf,
+          explore,
+        })
   /** Put a member's outputs into a joint box, at their best if known. */
   function place(lo: Float64Array, hi: Float64Array, m: number, range: Range) {
     for (let i = 0; i < outputs[m].length; i++) {
@@ -275,7 +326,7 @@ export function createFrontSearch(model: TeamModel) {
    * that no other such build beats in all outputs.
    */
   function frontOf(
-    { member: m, banned, ranges, beam }: Omit<FrontWork, 'plans'>,
+    { state, member: m, banned, ranges, beam }: Omit<BuildWork, 'parts'>,
     threshold: () => number
   ) {
     const size = outputs[m].length
@@ -335,7 +386,7 @@ export function createFrontSearch(model: TeamModel) {
         },
       },
       directions,
-      inputs: [...contributes[m]].filter((k) => directions[k] !== 0),
+      inputs: inputsOf(m),
       upper: (a, b) => {
         const out = values(a, b)
         for (let i = 0; i < size; i++) {
@@ -345,6 +396,7 @@ export function createFrontSearch(model: TeamModel) {
         place(lo, hi, m, own)
         return limitOf(jointValues(lo, hi))
       },
+      ...(state && states!.goalOf(state, m)),
       threshold,
       found: (ids, inputs) => {
         const out = values(inputs, inputs)
@@ -364,7 +416,11 @@ export function createFrontSearch(model: TeamModel) {
     }
   }
 
-  function treeOf(m: number, points: readonly FrontPoint[]): FrontTree {
+  function treeOf(
+    m: number,
+    points: readonly FrontPoint[],
+    shareOf: (out: Float64Array) => number
+  ): FrontTree {
     const size = outputs[m].length
     const lo = new Float64Array(size).fill(Number.POSITIVE_INFINITY)
     const hi = new Float64Array(size).fill(Number.NEGATIVE_INFINITY)
@@ -373,7 +429,8 @@ export function createFrontSearch(model: TeamModel) {
         if (out[i] < lo[i]) lo[i] = out[i]
         if (out[i] > hi[i]) hi[i] = out[i]
       }
-    if (points.length === 1) return { lo, hi, point: points[0] }
+    if (points.length === 1)
+      return { lo, hi, point: points[0], share: shareOf(points[0].out) }
     let axis = 0
     let widest = -1
     for (let i = 0; i < size; i++) {
@@ -386,28 +443,31 @@ export function createFrontSearch(model: TeamModel) {
     }
     const sorted = [...points].sort((a, b) => a.out[axis] - b.out[axis])
     const half = sorted.length >> 1
-    return {
-      lo,
-      hi,
-      parts: [treeOf(m, sorted.slice(0, half)), treeOf(m, sorted.slice(half))],
-    }
+    const parts: FrontTree['parts'] = [
+      treeOf(m, sorted.slice(0, half), shareOf),
+      treeOf(m, sorted.slice(half), shareOf),
+    ]
+    return { lo, hi, parts, share: Math.max(...parts.map((x) => x.share)) }
   }
 
   const lo = new Float64Array(total)
   const hi = new Float64Array(total)
-  function boundOf(trees: readonly FrontTree[]): number {
+  function boundOf(trees: readonly FrontTree[], value: number): number {
     trees.forEach((tree, m) => {
       place(lo, hi, m, tree)
     })
-    return limitOf(jointValues(lo, hi))
+    // `value` is that of a state, or infinite
+    const limit = trees.reduce((x, { share }) => x * share, value)
+    return Math.min(limit, limitOf(jointValues(lo, hi)))
   }
   /** Combinations of the fronts, the best first, as long as they beat it. */
   function* combinations(
     trees: readonly FrontTree[],
-    threshold: () => number
+    threshold: () => number,
+    value: number
   ): Generator<Combination, undefined> {
     const open = createHeap<readonly FrontTree[]>()
-    open.push(boundOf(trees), trees)
+    open.push(boundOf(trees, value), trees)
     for (;;) {
       const top = open.pop()
       if (!top || top.value <= threshold()) return undefined
@@ -418,7 +478,7 @@ export function createFrontSearch(model: TeamModel) {
         if (!tree.parts) return
         const parts = tree.parts.map((part) => {
           const trees = top.item.map((other, i) => (i === m ? part : other))
-          return { trees, value: boundOf(trees) }
+          return { trees, value: boundOf(trees, value) }
         })
         const values = parts.map(({ value }) => value)
         const score: [number, number] = [
@@ -492,7 +552,10 @@ export function createFrontSearch(model: TeamModel) {
       used: ReadonlySet<string>
     }
     /** Fronts of one search, computed when first needed. */
-    function createBranches(ranges: readonly Range[], beam?: number) {
+    function createBranches(
+      ranges: readonly Range[],
+      { beam, state }: { beam?: number; state?: SetState } = {}
+    ) {
       const solved: Front[][] = outputs.map(() => [])
       /** How long the last front of each member took. */
       const spent = outputs.map(() => 0)
@@ -516,6 +579,7 @@ export function createFrontSearch(model: TeamModel) {
         if (old) return old.tree
         const started = performance.now()
         const work = {
+          state,
           member: m,
           banned,
           ranges: ranges.map(({ lo, hi }) => ({ lo, hi })),
@@ -530,14 +594,16 @@ export function createFrontSearch(model: TeamModel) {
           const late = performance.now() - started >= shareAfterMs
           if (late && plans.length - next > 1) {
             const rest = plans.slice(next)
-            for (const point of (yield { ...work, plans: rest }) ?? [])
-              front.add(point)
+            for (const point of (yield { ...work, parts: rest }) ?? [])
+              front.add(point as FrontPoint)
             break
           }
           front.run(plans[next++])
         }
         const points = front.result()
-        const tree = points.length ? treeOf(m, points) : undefined
+        const tree = points.length
+          ? treeOf(m, points, state ? states!.shareOf(state, m) : () => 1)
+          : undefined
         const used = new Set(points.flatMap(({ ids }) => ids))
         solved[m].push({ banned, tree, used })
         spent[m] = performance.now() - started
@@ -562,7 +628,11 @@ export function createFrontSearch(model: TeamModel) {
           if (!tree) return
           trees[m] = tree
         }
-        for (const { value, points } of combinations(trees, threshold)) {
+        for (const { value, points } of combinations(
+          trees,
+          threshold,
+          state?.value ?? Number.POSITIVE_INFINITY
+        )) {
           const conflict = conflictOf(points)
           if (conflict) {
             open.push(value, { banned, conflict })
@@ -613,6 +683,8 @@ export function createFrontSearch(model: TeamModel) {
       return { front, add, step }
     }
 
+    type Branches = ReturnType<typeof createBranches>
+
     const box = outputs.map(
       (list, m): Range => ({
         lo: outLo.slice(offsets[m], offsets[m] + list.length),
@@ -625,8 +697,9 @@ export function createFrontSearch(model: TeamModel) {
       onStage?.({ stage: 'minima', done: c, total: floors.length })
       if (!(yield* reachable(c))) return
     }
+    if (yield* searchStates()) return
     // A weak record leaves out little, so look for a good team first.
-    const draft = createBranches(box, DRAFT_BEAM)
+    const draft = createBranches(box, { beam: DRAFT_BEAM })
     yield* draft.add(none)
     yield undefined
     for (let i = 0; i < DRAFT_STEPS; i++) {
@@ -660,14 +733,94 @@ export function createFrontSearch(model: TeamModel) {
       if (limit === undefined) return
       yield limit
     }
+
+    /**
+     * The same search for each choice of set bonuses, with tighter bounds;
+     * false if there are none for this objective.
+     */
+    function* searchStates(): SearchSteps<boolean> {
+      if (!states) return false
+      const choices = states.choices()
+      if (!choices.every(states.supports)) return false
+      const drafts = yield* workOn(
+        { states: 'reference', parts: choices },
+        0,
+        2 * choices.length
+      )
+      const order = (a: SetState, b: SetState) => b.value - a.value
+      drafts.sort(order)
+      for (const state of drafts.slice(0, DRAFT_STATES)) {
+        if (state.value <= threshold()) break
+        const draft = createBranches(box, { beam: DRAFT_BEAM, state })
+        yield* draft.add(none)
+        yield undefined
+        for (let i = 0; i < STATE_DRAFT_STEPS; i++) {
+          if ((yield* draft.step()) === undefined) break
+          yield undefined
+        }
+      }
+      const { largest } = states
+      const open: { state: SetState; search: Branches; bound: number }[] = []
+      const near = yield* workOn(
+        { states: 'tops', parts: drafts },
+        2 * choices.length - drafts.length,
+        2 * choices.length
+      )
+      near.sort((a, b) => states.boundOf(b) - states.boundOf(a))
+      for (const state of near) {
+        // now it is known what this member needs for a team above the record
+        const search = createBranches(box, { state })
+        const tree = yield* search.front(largest, none[largest])
+        yield undefined
+        if (!tree) continue
+        state.tops[largest] = Math.max(1, tree.share)
+        open.push({ state, search, bound: states.boundOf(state) })
+      }
+      open.sort((a, b) => b.bound - a.bound)
+      for (const [i, { search, bound }] of open.entries()) {
+        const later = open[i + 1]?.bound ?? Number.NEGATIVE_INFINITY
+        yield bound
+        if (bound <= threshold()) return true
+        yield* search.add(none)
+        for (;;) {
+          const limit = yield* search.step()
+          if (limit === undefined) break
+          yield Math.max(limit, later)
+        }
+      }
+      return true
+    }
+    function* workOn(
+      work: StateWork,
+      done: number,
+      total: number
+    ): SearchSteps<SetState[]> {
+      onStage?.({ stage: 'states', done, total })
+      if (Number.isFinite(shareAfterMs) && work.parts.length > 1)
+        return ((yield work) ?? []) as SetState[]
+      const results: SetState[] = []
+      for (const part of work.parts) {
+        onStage?.({ stage: 'states', done: done++, total })
+        yield undefined
+        results.push(...workOnStates({ ...work, parts: [part] } as StateWork))
+      }
+      return results
+    }
+  }
+
+  function workOnStates(work: StateWork): SetState[] {
+    return work.states === 'reference'
+      ? work.parts.flatMap((choice) => states!.reference(choice) ?? [])
+      : work.parts.map((state) => states!.withTops(state))
   }
 
   return {
     search,
     /** Does work that `search` gave away; `record` as in its options. */
-    work(work: FrontWork, record: () => number | undefined): FrontPoint[] {
+    work(work: FrontWork, record: () => number | undefined): FrontResult[] {
+      if ('states' in work) return workOnStates(work)
       const front = frontOf(work, thresholdOf(record))
-      for (const plan of work.plans) front.run(plan)
+      for (const plan of work.parts) front.run(plan)
       return front.result()
     },
   }
