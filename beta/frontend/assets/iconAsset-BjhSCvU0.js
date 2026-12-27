@@ -1,0 +1,1 @@
+import{r as e}from"./CharIconSideElement-eWtQL-kd.js";import{r as t}from"./src-CwNJSho9.js";function n(n,r,i){let a=e(n,r),o=t(n,`icon`,r);return i&&a?a:o||``}export{n as t};
