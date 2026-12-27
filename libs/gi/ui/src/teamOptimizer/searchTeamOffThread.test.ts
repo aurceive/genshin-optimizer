@@ -1,28 +1,9 @@
 import type { ArtCharDatabase, TeamTargetSpec } from '@genshin-optimizer/gi/db'
 import { evaluateCurrentTeamTarget } from './currentTarget'
-import { hostedWorker, teamFixture } from './fixture.test-util'
+import { hostedTeamWorker, teamFixture } from './fixture.test-util'
 import { TeamTargetValueError } from './problem'
 import type { TeamSearchProgress } from './searchTeam'
-import { createTeamSearchHost } from './searchTeamHost'
 import { searchTeamOffThread, type TeamSearchPort } from './searchTeamOffThread'
-
-/** A worker that runs in this thread, with messages copied as between two. */
-function hostedTeamWorker(terminate = vi.fn()): TeamSearchPort {
-  const handle = createTeamSearchHost(
-    (reply) => port.onmessage?.({ data: structuredClone(reply) } as never),
-    hostedWorker
-  )
-  const port: TeamSearchPort = {
-    postMessage: (command) => {
-      const data = structuredClone(command)
-      setTimeout(() => void handle(data), 0)
-    },
-    terminate,
-    onmessage: null,
-    onerror: null,
-  }
-  return port
-}
 
 async function search(
   database: ArtCharDatabase,

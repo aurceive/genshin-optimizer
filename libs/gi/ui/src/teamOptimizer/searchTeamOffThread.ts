@@ -66,7 +66,7 @@ export async function* searchTeamOffThread(
           wake = resolve
         })
       const reply = inbox.shift()!
-      if (reply.reply === 'done') return
+      if (reply.reply === 'done' || reply.reply === 'compiled') return
       if (reply.reply === 'error')
         throw reply.target
           ? new TeamTargetValueError(reply.target)

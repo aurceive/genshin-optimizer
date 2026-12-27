@@ -1,3 +1,4 @@
+import { notEmpty } from '@genshin-optimizer/common/util'
 import type { CharacterKey } from '@genshin-optimizer/gi/consts'
 import {
   allArtifactSetKeys,
@@ -63,36 +64,71 @@ export function artifactInputs(
   )
 }
 
+/** `minima[i]` is the least allowed value of `nodes[i + 1]`. */
+export type UpgradeTarget = { nodes: OptNode[]; minima: number[] }
+
+/**
+ * A team target for the artifact upgrades of one member, while the others keep
+ * their builds: the target, then the stats that have a minimum.
+ */
+export function compileUpgradeTarget(
+  database: ArtCharDatabase,
+  teamId: string,
+  teamCharId: string,
+  target: TeamTargetSpec
+): UpgradeTarget {
+  const { targets, stats } = compileTeamTargets(
+    database,
+    teamId,
+    [target],
+    teamCharId
+  )
+  return {
+    nodes: [...targets, ...stats.map(({ value }) => value)],
+    minima: stats.map(({ minimum }) => minimum),
+  }
+}
+
 /**
  * Fold team targets until they read nothing but sums over each member's
  * artifacts, by `artifactInputKey`: with symbolic artifacts in place of the real
  * ones, the calculator's own formulas go through `optimize`, as they do in the
  * single optimizer. `stats` are the minimum stats of the members, which follow
  * from their own settings.
+ *
+ * With `only`, the other members keep their current builds, the targets read
+ * the artifacts of that member by the plain keys of stats and sets, and `stats`
+ * are of that member.
  */
 export function compileTeamTargets(
   database: ArtCharDatabase,
   teamId: string,
-  targets: readonly TeamTargetSpec[]
+  targets: readonly TeamTargetSpec[],
+  only?: string
 ): { targets: OptNode[]; stats: { value: OptNode; minimum: number }[] } {
   const team = database.teams.get(teamId)
   if (!team) throw new Error('Missing team')
   const override: Record<string, { art: Data }> = {}
   for (const loadout of team.loadoutData) {
-    if (!loadout) throw new Error('Incomplete team')
+    if (!loadout) {
+      if (only) continue
+      throw new Error('Incomplete team')
+    }
     const id = loadout.teamCharId
+    if (only && id !== only) continue
+    const inputKey = (kind: 'art' | 'artSet', key: string) =>
+      only ? key : artifactInputKey(id, kind, key)
     const art: Record<string, NumNode> = {}
     const artSet: Record<string, NumNode> = {}
     // every stat key an artifact can contribute (see artifactInputs)
-    for (const key of statKeys)
-      art[key] = dynRead(artifactInputKey(id, 'art', key))
+    for (const key of statKeys) art[key] = dynRead(inputKey('art', key))
     for (const key of allArtifactSetKeys)
-      artSet[key] = dynRead(artifactInputKey(id, 'artSet', key))
+      artSet[key] = dynRead(inputKey('artSet', key))
     override[id] = { art: { art, artSet } as unknown as Data }
   }
-  const members = team.loadoutData.map((loadout) => ({
-    teamCharId: loadout!.teamCharId,
-    characterKey: database.teamChars.get(loadout!.teamCharId)!.key as string,
+  const members = team.loadoutData.filter(notEmpty).map(({ teamCharId }) => ({
+    teamCharId,
+    characterKey: database.teamChars.get(teamCharId)!.key as string,
   }))
   const leafNodes = new Map<string, OptNode>()
   const leafNode = (target: TeamTarget): OptNode => {
@@ -116,6 +152,7 @@ export function compileTeamTargets(
     return opt
   })
   const stats = members.flatMap(({ teamCharId, characterKey }) => {
+    if (only && teamCharId !== only) return []
     const { optConfigId } = database.teamChars.get(teamCharId)!
     const config = database.optConfigs.get(optConfigId)
     if (!config || !hasStatMinimums(config)) return []

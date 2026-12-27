@@ -4,6 +4,8 @@ import { ArtCharDatabase } from '@genshin-optimizer/gi/db'
 import type { SearchPort } from '@genshin-optimizer/gi/team-solver'
 import { createSearchHost } from '@genshin-optimizer/gi/team-solver'
 import { createTeamEvaluator } from './evaluator'
+import { createTeamSearchHost } from './searchTeamHost'
+import type { TeamSearchPort } from './searchTeamOffThread'
 
 /** A team of four, each member with a weapon, five artifacts and a target. */
 export function teamFixture() {
@@ -91,6 +93,26 @@ export function hostedWorker(): SearchPort {
       ended = true
       stop()
     },
+    onmessage: null,
+    onerror: null,
+  }
+  return port
+}
+
+/** A worker that runs in this thread, with messages copied as between two. */
+export function hostedTeamWorker(
+  terminate: () => void = () => {}
+): TeamSearchPort {
+  const handle = createTeamSearchHost(
+    (reply) => port.onmessage?.({ data: structuredClone(reply) } as never),
+    hostedWorker
+  )
+  const port: TeamSearchPort = {
+    postMessage: (command) => {
+      const data = structuredClone(command)
+      setTimeout(() => void handle(data), 0)
+    },
+    terminate,
     onmessage: null,
     onerror: null,
   }
