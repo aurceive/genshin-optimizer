@@ -241,6 +241,23 @@
       "unproven": "Some points are not proven: a better team may exist there.",
       "maximumUnproven": "It is not proven that the chart ends here: some team may reach more.",
       "single": "The best team also has the most of the chosen target, so there is nothing to trade."
+    },
+    "tasks": {
+      "builds": "Find builds",
+      "upgrades": "Artifact upgrades"
+    },
+    "upgrades": {
+      "info": "Shows which artifacts to level up to raise the team's target the most, who gets them and what else to change. Each artifact is listed once, for the member that gains the most from it.",
+      "limits": "Filters, main stats, sets and minimums come from the settings above, except for the level filter. Each upgrade changes the build of one member only, while the others keep their current builds. So find the team's builds first.",
+      "start": "Find upgrades",
+      "stop": "Stop",
+      "progress": "Finding the best builds for each upgrade: {{percent}}%",
+      "changed": "The team's builds or settings have changed. Find the upgrades again to update the list.",
+      "failed": "could not calculate the upgrades: {{message}}",
+      "better": "the finished artifacts make a build {{percent}}% better than the current one. The gains of this member are compared with it.",
+      "none": "With these settings, no artifact raises the target when leveled up.",
+      "showing": "Showing {{from}}–{{to}} of {{total}}",
+      "theoretical": "a theoretical build, its artifacts do not change."
     }
   },
   "loadout": {
