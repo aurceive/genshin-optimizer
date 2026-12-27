@@ -72,6 +72,8 @@ export default defineConfig(() => ({
       )
     ),
     __VERSION__: `"${pkg.version}"`,
+    // Another one for every build, see `libs/gi/i18n`.
+    __BUILD_ID__: JSON.stringify(Date.now().toString(36)),
   },
 
   worker: {
