@@ -140,29 +140,41 @@ export async function* solveTeam(
   function assign() {
     const record = best?.value.objective
     let running = jobs.filter((job) => job === 'start').length
-    const wantsStart = () =>
-      !starts.done &&
-      running < (fronts === 'searching' ? Math.min(1, threads - 1) : MAX_STARTS)
+    const wantsStart = (most: number) => !starts.done && running < most
+    const isSearching = fronts === 'searching'
+    const first = isSearching ? Math.min(1, threads - 1) : MAX_STARTS
+    // with minima a start takes long, and shared work would wait for it
+    const idle = isSearching && problem.minima.length ? first : MAX_STARTS
+    const start = (id: number) => {
+      running++
+      jobs[id] = 'start'
+      workers[id].postMessage({
+        command: 'start',
+        seed: seed++,
+        best: best?.team,
+      })
+    }
     jobs.forEach((job, id) => {
       if (job) return
       if (!id && fronts === 'searching' && !shared) {
         jobs[id] = 'fronts'
         const share = threads > 1
         workers[id].postMessage({ command: 'fronts', record, share })
+      } else if ((id || !isSearching) && wantsStart(first)) {
+        // before shared work: a good team soon spares much of that
+        start(id)
       } else if (shared?.parts.length) {
         jobs[id] = 'work'
         const work = shared.parts.shift()!
         plansOf[id] = work.parts.length
         workers[id].postMessage({ command: 'work', id: sharedId, work, record })
-      } else if ((id || fronts !== 'searching') && wantsStart()) {
-        running++
-        jobs[id] = 'start'
-        workers[id].postMessage({ command: 'start', seed: seed++ })
+      } else if ((id || !isSearching) && wantsStart(idle)) {
+        start(id)
       }
     })
     const preparing = jobs.filter((job) => job === 'prepare').length
     const wanted =
-      (shared?.parts.length ?? 0) + (wantsStart() ? 1 : 0) - preparing
+      (shared?.parts.length ?? 0) + (wantsStart(first) ? 1 : 0) - preparing
     for (let i = 0; i < wanted && workers.length < threads; i++) launch()
   }
   /** The front search goes on with what became of the work it gave away. */
@@ -217,7 +229,7 @@ export async function* solveTeam(
         if (!--shared.left) finishShared(shared.results)
         return
       case 'startDone':
-        starts.finish(reply.value)
+        starts.finish(reply.value, reply.fresh)
         jobs[from] = undefined
         return
       case 'frontsDone':

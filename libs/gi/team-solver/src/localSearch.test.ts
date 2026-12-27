@@ -1,6 +1,7 @@
 import { better, createLocalSearch } from './localSearch.js'
-import type { TeamModel } from './model.js'
+import { createTeamModel, type TeamModel } from './model.js'
 import type { Team } from './problem.js'
+import { randomProblem } from './randomProblem.test-util.js'
 import { createStarts, runStart } from './starts.js'
 
 function random(seed: number) {
@@ -377,6 +378,38 @@ describe('team local search', () => {
         3
       )
       expect(await runAll(m)).toEqual({ best, ends })
+    })
+
+    it('find good teams without time for exact steps, also from a team', async () => {
+      let compared = 0
+      for (let seed = 0; seed < 20; seed++) {
+        const { problem, teams } = randomProblem(seed, 3, 3)
+        const m = createTeamModel({
+          ...problem,
+          targets: [problem.targets[0]],
+          minima: [],
+        })
+        const search = createLocalSearch(m)
+        const top = Math.max(...[...teams()].map(([objective]) => objective))
+        if (!search.isQuick || !(top > 0)) continue
+        const quick = await search.run([undefined, undefined, undefined], {
+          stepMs: -1,
+        })
+        // members may take the last artifacts that others need
+        if (!quick) continue
+        compared++
+        for (const from of [1, 2, 4]) {
+          const found: Team[] = [quick.assign]
+          const onRecord = (team: Team) => found.push(team)
+          await runStart(search, 3, from, onRecord, quick.assign)
+          for (const team of found) {
+            const { deficit, objective } = search.evaluateTeam(team)
+            expect(deficit).toBe(0)
+            expect(objective).toBeLessThanOrEqual(top * (1 + 1e-9))
+          }
+        }
+      }
+      expect(compared).toBeGreaterThan(5)
     })
 
     it('give up when a minimum cannot be reached or no team exists', async () => {

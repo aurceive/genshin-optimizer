@@ -1,4 +1,5 @@
 import type { OptNode } from '@genshin-optimizer/gi/wr'
+import { BOUND_TOLERANCE } from './bounds.js'
 import type { Team, TeamProblem, TeamValue } from './problem.js'
 import {
   solveTeam,
@@ -69,7 +70,7 @@ export async function* solveTeamCurve(
     return entry
   }
   const first = remember(best.team)
-  const from = first.value.stat
+  let from = first.value.stat
   settled.push({ ...first, proven: best.proven, minimum: from })
 
   let done = 0
@@ -106,7 +107,13 @@ export async function* solveTeamCurve(
     return
   }
 
-  for (const step of spread(steps)) {
+  /** Whether the team is as good as the best one but for rounding. */
+  const isBest = ({ value: { objective } }: (typeof known)[number]) =>
+    objective >=
+    first.value.objective - BOUND_TOLERANCE * Math.abs(first.value.objective)
+  const order = spread(steps)
+  while (done < order.length) {
+    const step = order[done]
     // the end exactly, so that rounding does not put it out of reach
     const minimum = step === steps ? to : from + ((to - from) * step) / steps
     const start = known
@@ -147,6 +154,15 @@ export async function* solveTeamCurve(
       settled.push({ ...remember(best.team), proven, minimum })
     }
     done++
+    // Of teams as good as the best one, any may have been the first. The curve
+    // only starts at the one with the most of the stat: the steps go there.
+    const tied = Math.max(
+      ...known.filter(isBest).map(({ value }) => value.stat)
+    )
+    if (tied > from && tied < to) {
+      from = tied
+      done = 0
+    }
     yield curve()
   }
 }

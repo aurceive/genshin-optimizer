@@ -12,7 +12,7 @@ import {
   type TeamProblem,
   type TeamValue,
 } from './problem.js'
-import { runStart } from './starts.js'
+import { isFresh, runStart } from './starts.js'
 
 export type SearchCommand =
   /** Must come first. */
@@ -29,7 +29,7 @@ export type SearchCommand =
   /** The objective of a new best team, for the thread searching fronts. */
   | { command: 'record'; objective: number }
   /** Run one start of the local search to its end. */
-  | { command: 'start'; seed: number }
+  | { command: 'start'; seed: number; best?: Team }
 
 export type SearchReply =
   | { reply: 'prepared' }
@@ -45,8 +45,8 @@ export type SearchReply =
   | { reply: 'workDone'; id: number; results?: FrontResult[] }
   /** `proven`: no team beats the best one; otherwise the search gave up. */
   | { reply: 'frontsDone'; proven: boolean }
-  /** The start ended in `value`, or found no team. */
-  | { reply: 'startDone'; value?: LocalScore }
+  /** The start ended in `value`, or found no team; for `fresh` see `isFresh`. */
+  | { reply: 'startDone'; fresh: boolean; value?: LocalScore }
   | { reply: 'error'; message: string }
 
 /**
@@ -207,9 +207,14 @@ export function createSearchHost(
           data.seed,
           (team, { deficit }) => {
             if (!deficit) offer(current, team)
-          }
+          },
+          data.best
         )
-        post({ reply: 'startDone', value })
+        post({
+          reply: 'startDone',
+          fresh: isFresh(data.seed, data.best),
+          value,
+        })
       }
     }
   }
