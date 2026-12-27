@@ -5,6 +5,7 @@
  * descent. It only proposes teams; the caller verifies them.
  */
 
+import { createBuildSearch } from './memberBuilds.js'
 import type { TeamModel } from './model.js'
 import type { Team } from './problem.js'
 
@@ -28,6 +29,9 @@ export function better(a: LocalScore, b: LocalScore | undefined) {
 }
 
 const SLOTS = 5
+/** Partial builds and plans that a step goes on with if the exact one is late. */
+const BEAM = 8
+const BEAM_PLANS = 10
 
 /**
  * canComplete(counts, r): can a partial build with these set counts take r
@@ -446,6 +450,71 @@ export function createLocalSearch(model: TeamModel) {
     return bestIds && best ? { ids: bestIds, score: best } : undefined
   }
 
+  /** Whether `memberGood` supports the model. */
+  const isQuick = !minima.length && model.thresholdCounts
+  let explore: ReturnType<typeof createBuildSearch> | undefined
+  const contributes = pools.map((slots, mi) => {
+    const read = new Set<number>()
+    slots.forEach((pool, slot) => {
+      for (const id of pool)
+        contribution(mi, slot, id).forEach((x, k) => {
+          if (x && model.directions[k] !== 0) read.add(k)
+        })
+    })
+    return [...read]
+  })
+  /**
+   * A good build of the member with the others fixed, better than its own; goes
+   * on with the most promising partial builds only, where the exact step would
+   * hardly leave the first of all branches in the same time.
+   */
+  function memberGood(
+    assign: StartAssignment,
+    mi: number,
+    exclude: ReadonlySet<string>
+  ): { ids: string[]; score: LocalScore } | undefined {
+    explore ??= createBuildSearch(model, [2, 4])
+    const base = inputs(assign, mi)
+    const lo = new Float64Array(inputCount)
+    const hi = new Float64Array(inputCount)
+    let top = Number.NEGATIVE_INFINITY
+    let best: string[] | undefined
+    const hint = assign[mi]
+    if (
+      hint &&
+      memberValid(assign, mi) &&
+      !hint.some((id) => exclude.has(id))
+    ) {
+      best = [...hint]
+      top = model.evaluate(inputs(assign))[0]
+    }
+    const upper = (a: Float64Array, b: Float64Array) => {
+      let isPoint = true
+      for (let k = 0; k < inputCount; k++) {
+        lo[k] = base[k] + a[k]
+        hi[k] = base[k] + b[k]
+        if (a[k] !== b[k]) isPoint = false
+      }
+      return isPoint ? model.evaluate(lo)[0] : model.intervals(lo, hi)[1]
+    }
+    const { plans, run } = explore(mi, exclude, {
+      directions: model.directions,
+      inputs: contributes[mi],
+      upper,
+      threshold: () => top,
+      found: (ids, own) => {
+        const value = upper(own, own)
+        if (!(value > top)) return
+        top = value
+        best = ids
+      },
+      beam: BEAM,
+      beamPlans: BEAM_PLANS,
+    })
+    for (const plan of plans()) run(plan)
+    return best && { ids: best, score: { deficit: 0, objective: top } }
+  }
+
   const othersUsed = (assign: StartAssignment, mi: number) =>
     new Set(assign.flatMap((ids, j) => (j === mi || !ids ? [] : ids)))
 
@@ -566,7 +635,7 @@ export function createLocalSearch(model: TeamModel) {
     const stats = { nodes: 0 }
     let cut = false
     const { stepMs } = opts
-    const r = memberBest(
+    let r = memberBest(
       assign,
       mi,
       exclude,
@@ -579,6 +648,10 @@ export function createLocalSearch(model: TeamModel) {
           },
       opts.log
     )
+    if (cut && isQuick) {
+      const good = memberGood(assign, mi, exclude)
+      if (good && (!r || better(good.score, r.score))) r = good
+    }
     if (r && !cut) {
       if (steps.size >= 4096) steps.clear()
       steps.set(key, r)
@@ -674,5 +747,5 @@ export function createLocalSearch(model: TeamModel) {
     return { assign: best, value }
   }
 
-  return { evaluateTeam, memberBest, descend, randomStart, run }
+  return { evaluateTeam, memberBest, descend, randomStart, run, isQuick }
 }
