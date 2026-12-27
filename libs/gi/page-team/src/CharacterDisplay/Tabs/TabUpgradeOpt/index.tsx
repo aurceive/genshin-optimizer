@@ -92,6 +92,7 @@ import {
   useState,
 } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
+import TeamTargetSelector from '../../../TeamOptimize/TeamTargetSelector'
 import { CustomMultiTargetButton } from '../../CustomMultiTarget/CustomMultiTargetButton'
 import ArtifactSetConfig from '../TabOptimize/Components/ArtifactSetConfig'
 import BonusStatsCard from '../TabOptimize/Components/BonusStatsCard'
@@ -105,6 +106,7 @@ import { toBases } from './refitBases'
 import UpgradeOptChartCard from './UpgradeOptChartCard'
 import { canReshape, reshapeAffixes, UpOptCalculatorV2 } from './upOpt'
 import { useRefit } from './useRefit'
+import { useTeamUpgradeTarget } from './useTeamUpgradeTarget'
 
 // artifact button gets its own type so multiple translations can be used
 type AddArtifactButtonProps = Omit<ButtonProps, 'onClick'> & {
@@ -155,6 +157,7 @@ export default function TabUpopt() {
   const optConfig = useOptConfig(optConfigId)!
   const {
     optimizationTarget,
+    upOptTeamTarget,
     upOptLevelLow,
     upOptLevelHigh,
     upOptRefit,
@@ -283,6 +286,12 @@ export default function TabUpopt() {
 
   const equippedArts = useLoadoutArtifacts(loadoutDatum)
 
+  const teamTarget = useTeamUpgradeTarget(
+    teamId,
+    teamCharId,
+    upOptTeamTarget,
+    teamData
+  )
   const upOptSetup = useMemo(() => {
     const {
       statFilters,
@@ -301,44 +310,53 @@ export default function TabUpopt() {
       useExcludedArts,
     } = optConfig
 
-    if (!optimizationTarget) return
-    // FIXME: Use teamData here because teamData recalcs upon dependency update. Its kind of jank since there are some redundant calcs
-    const teamDataLocal =
-      teamData &&
-      getTeamData(database, teamId, teamCharId, 0, {
-        [teamCharId]: { art: [] },
-      })
-    if (!teamDataLocal) return
-    const workerData = uiDataForTeam(
-      teamDataLocal.teamData,
-      gender,
-      activeCharKey
-    )[characterKey]?.target.data[0]
-    if (!workerData) return
-    Object.assign(workerData, mergeData([workerData, dynamicData])) // Mark art fields as dynamic
-    const optimizationTargetNode = objPathValue(
-      workerData.display ?? {},
-      optimizationTarget
-    ) as NumNode | undefined
-    if (!optimizationTargetNode) return
-
-    const valueFilter: { value: NumNode; minimum: number }[] = Object.entries(
-      statFilters
-    ).flatMap(([pathStr, settings]) =>
-      settings
-        .filter((setting) => !setting.disabled)
-        .map((setting) => {
-          const filterNode: NumNode = objPathValue(
-            workerData.display ?? {},
-            JSON.parse(pathStr)
-          )
-          const infoResolved = filterNode?.info && resolveInfo(filterNode.info)
-          const minimum =
-            infoResolved?.unit === '%' ? setting.value / 100 : setting.value // TODO: Conversion
-          return { value: filterNode, minimum }
+    /** The target of the character alone, and its minimum stats. */
+    const compileOwnTarget = () => {
+      if (!optimizationTarget) return
+      // FIXME: Use teamData here because teamData recalcs upon dependency update. Its kind of jank since there are some redundant calcs
+      const teamDataLocal =
+        teamData &&
+        getTeamData(database, teamId, teamCharId, 0, {
+          [teamCharId]: { art: [] },
         })
-    )
+      if (!teamDataLocal) return
+      const workerData = uiDataForTeam(
+        teamDataLocal.teamData,
+        gender,
+        activeCharKey
+      )[characterKey]?.target.data[0]
+      if (!workerData) return
+      Object.assign(workerData, mergeData([workerData, dynamicData])) // Mark art fields as dynamic
+      const optimizationTargetNode = objPathValue(
+        workerData.display ?? {},
+        optimizationTarget
+      ) as NumNode | undefined
+      if (!optimizationTargetNode) return
 
+      const valueFilter: { value: NumNode; minimum: number }[] = Object.entries(
+        statFilters
+      ).flatMap(([pathStr, settings]) =>
+        settings
+          .filter((setting) => !setting.disabled)
+          .map((setting) => {
+            const filterNode: NumNode = objPathValue(
+              workerData.display ?? {},
+              JSON.parse(pathStr)
+            )
+            const infoResolved =
+              filterNode?.info && resolveInfo(filterNode.info)
+            const minimum =
+              infoResolved?.unit === '%' ? setting.value / 100 : setting.value // TODO: Conversion
+            return { value: filterNode, minimum }
+          })
+      )
+      const nodes = optimize(
+        [optimizationTargetNode, ...valueFilter.map((x) => x.value)],
+        workerData,
+        ({ path: [p] }) => p !== 'dyn'
+      )
+      return { nodes, minima: valueFilter.map((x) => x.minimum) }
+    }
     const curEquipSetKeys = objKeyMap(
       allArtifactSlotKeys,
       (slotKey) => equippedArts[slotKey]?.setKey
@@ -443,13 +461,10 @@ export default function TabUpopt() {
     }
 
     if (!artifactsToConsider.length && !defineConfig.enabled) return
-    const nodes = optimize(
-      [optimizationTargetNode, ...valueFilter.map((x) => x.value)],
-      workerData,
-      ({ path: [p] }) => p !== 'dyn'
-    )
+    const target = upOptTeamTarget ? teamTarget.target : compileOwnTarget()
+    if (!target) return
+    const { nodes, minima } = target
 
-    const minima = valueFilter.map((x) => x.minimum)
     const reshape = {
       enabled: upOptReshape,
       minTotal: upOptReshapeRolls as 2 | 3 | 4,
@@ -521,6 +536,8 @@ export default function TabUpopt() {
     filterOption,
     equippedArts,
     teammateArtifactIds,
+    upOptTeamTarget,
+    teamTarget.target,
   ])
 
   const refit = useRefit(upOptSetup?.refitInput)
@@ -1013,10 +1030,15 @@ export default function TabUpopt() {
             </Box>
             <ButtonGroup>
               <OptimizationTargetSelector
-                optimizationTarget={optimizationTarget}
+                optimizationTarget={
+                  upOptTeamTarget ? undefined : optimizationTarget
+                }
+                defaultText={upOptTeamTarget && t('upOptTeamTarget.ownTarget')}
+                buttonProps={{ color: upOptTeamTarget ? 'secondary' : 'info' }}
                 setTarget={(target) =>
                   database.optConfigs.set(optConfigId, {
                     optimizationTarget: target,
+                    upOptTeamTarget: undefined,
                   })
                 }
                 disabled={false}
@@ -1024,7 +1046,29 @@ export default function TabUpopt() {
                   excludeSections: ['character', 'bonusStats', 'teamBuff'],
                 }}
               />
+              <TeamTargetSelector
+                teamId={teamId}
+                target={upOptTeamTarget}
+                setTarget={(upOptTeamTarget) =>
+                  database.optConfigs.set(optConfigId, { upOptTeamTarget })
+                }
+                defaultText={t('upOptTeamTarget.select')}
+                buttonProps={upOptTeamTarget ? {} : { color: 'secondary' }}
+              />
             </ButtonGroup>
+            {!!upOptTeamTarget && (
+              <Alert severity="info">{t('upOptTeamTarget.info')}</Alert>
+            )}
+            {teamTarget.pending && (
+              <Alert severity="info" icon={<CircularProgress size={20} />}>
+                {t('upOptTeamTarget.pending')}
+              </Alert>
+            )}
+            {teamTarget.error !== undefined && (
+              <Alert severity="error">
+                {t('upOptTeamTarget.error', { message: teamTarget.error })}
+              </Alert>
+            )}
             {upOptRefit ? (
               <Alert severity="info">{t('upOptRefit.info')}</Alert>
             ) : (
@@ -1089,7 +1133,7 @@ export default function TabUpopt() {
                 allowUpload
               />
             </Suspense>
-            {!upOptCalc?.candidates.length && (
+            {!teamTarget.pending && !upOptCalc?.candidates.length && (
               <Alert severity="warning">{t('upOptNoResults')}</Alert>
             )}
             <Suspense

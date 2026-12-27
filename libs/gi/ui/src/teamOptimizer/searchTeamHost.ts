@@ -1,7 +1,9 @@
 import type { TeamTargetSpec } from '@genshin-optimizer/gi/db'
 import type { TeamSearchOptions } from '@genshin-optimizer/gi/team-solver'
+import { compileUpgradeTarget, type UpgradeTarget } from './compile'
 import { TeamTargetValueError } from './problem'
 import {
+  openSearchDatabase,
   searchTeam,
   type TeamSearchDatabase,
   type TeamSearchProgress,
@@ -19,11 +21,20 @@ export type TeamSearchCommand =
     }
   /** The last progress still follows. */
   | { command: 'stop' }
+  /** `compileUpgradeTarget`; alone, without a search. */
+  | {
+      command: 'compileUpgrade'
+      database: TeamSearchDatabase
+      teamId: string
+      teamCharId: string
+      target: TeamTargetSpec
+    }
 
 export type TeamSearchReply =
   /** Without `best` or `curve` they are those of the last progress, if any. */
   | { reply: 'progress'; progress: TeamSearchProgress }
   | { reply: 'done' }
+  | { reply: 'compiled'; target: UpgradeTarget }
   /** `target`: the one of a `TeamTargetValueError`. */
   | { reply: 'error'; message: string; target?: TeamTargetSpec }
 
@@ -38,8 +49,21 @@ export function createTeamSearchHost(
       controller.abort()
       return
     }
-    const { database, teamId, config, threads } = data
     try {
+      if (data.command === 'compileUpgrade') {
+        const { teamId, teamCharId, target } = data
+        post({
+          reply: 'compiled',
+          target: compileUpgradeTarget(
+            openSearchDatabase(data.database),
+            teamId,
+            teamCharId,
+            target
+          ),
+        })
+        return
+      }
+      const { database, teamId, config, threads } = data
       let last: TeamSearchProgress | undefined
       for await (const progress of searchTeam(database, teamId, config, {
         createWorker,

@@ -8,6 +8,7 @@ import { clamp, deepClone, deepFreeze } from '@genshin-optimizer/common/util'
 import type { ArtifactSetKey } from '@genshin-optimizer/gi/consts'
 import {
   allArtifactSetKeys,
+  allCharacterKeys,
   allLocationCharacterKeys,
   allSubstatKeys,
   artSlotMainKeys,
@@ -116,6 +117,14 @@ const optConfigSchema = z.object({
   generatedBuildListId: z.string().optional().catch(undefined),
   upOptLevelLow: zodClampedNumber(0, 20, 0),
   upOptLevelHigh: zodClampedNumber(0, 20, 19),
+  /** Upgrades are for this target instead of `optimizationTarget`. */
+  upOptTeamTarget: z
+    .union([
+      z.object({ teamTarget: z.string() }),
+      z.object({ character: z.enum(allCharacterKeys), target: z.string() }),
+    ])
+    .optional()
+    .catch(undefined),
   /** Upgrades may come with other changes to the build. */
   upOptRefit: zodBoolean(true),
   upOptReshape: zodBoolean(),

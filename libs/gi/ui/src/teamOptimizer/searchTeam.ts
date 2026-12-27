@@ -69,7 +69,7 @@ export async function* searchTeam(
   config: TeamSearchSpec,
   options: Pick<TeamSearchOptions, 'threads' | 'signal' | 'createWorker'>
 ): AsyncGenerator<TeamSearchProgress, void> {
-  const copy = databaseOf(database)
+  const copy = openSearchDatabase(database)
   const { problem, evaluator, toAssignment, verify, curve } = createTeamProblem(
     copy,
     teamId,
@@ -183,7 +183,10 @@ export function exportSearchDatabase(
   return { index: database.dbIndex, good }
 }
 
-function databaseOf({ index, good }: TeamSearchDatabase): ArtCharDatabase {
+export function openSearchDatabase({
+  index,
+  good,
+}: TeamSearchDatabase): ArtCharDatabase {
   const copy = new ArtCharDatabase(index, new SandboxStorage({}))
   const { characters, weapons, artifacts } = copy.importGOOD(
     good,
