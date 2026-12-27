@@ -3,7 +3,10 @@ import type {
   MainStatKey,
   SubstatKey,
 } from '@genshin-optimizer/gi/consts'
-import type { ArtCharDatabase } from '@genshin-optimizer/gi/db'
+import type {
+  ArtCharDatabase,
+  UpOptCraftSettings,
+} from '@genshin-optimizer/gi/db'
 import { compileUpgradeTarget } from '@genshin-optimizer/gi/ui'
 import { refitBuilds } from '@genshin-optimizer/gi/upopt'
 import { teamFixture } from './fixture.test-util'
@@ -12,6 +15,7 @@ import {
   findTeamUpgrades,
   type MemberUpgrades,
   memberUpgradeInputs,
+  reshapeCandidateCount,
   TeamUpgradeList,
   teamUpgradesKey,
 } from './teamUpgrades'
@@ -170,6 +174,114 @@ it('lists nothing that misses a minimum of the team', () => {
   expect(count(1e12)).toBe(0)
 })
 
+const target = { expression: '[Mitya: burst] + [Odette: burst]' }
+function setCraft(
+  database: ArtCharDatabase,
+  teamId: string,
+  change: Partial<UpOptCraftSettings>
+) {
+  const upOptCraft = { ...database.teams.getUpOptCraft(teamId), ...change }
+  database.teams.set(teamId, { teamOptimize: { constraints: [], upOptCraft } })
+}
+
+it('reshapes finished artifacts, each with the best substats', () => {
+  const { database, teamId } = teamFixture()
+  const id = database.arts.new({
+    setKey: 'WanderersTroupe',
+    slotKey: 'circlet',
+    rarity: 5,
+    level: 20,
+    mainStatKey: 'critRate_',
+    substats: [
+      { key: 'critDMG_', value: 7.8, initialValue: 7.8 },
+      { key: 'atk_', value: 5.8, initialValue: 5.8 },
+      { key: 'def_', value: 7.3, initialValue: 7.3 },
+      { key: 'hp', value: 1434, initialValue: 239 },
+    ],
+    location: '',
+    lock: false,
+  })
+  const reshaped = () =>
+    memberUpgradeInputs(database, teamId)[0].input.upgrades.filter(
+      ({ art }) => art.id === id
+    )
+  expect(reshapeCandidateCount(database, teamId)).toBe(1)
+  expect(reshaped()).toEqual([])
+  setCraft(database, teamId, { upOptReshape: true, upOptReshapeRolls: 3 })
+  expect(reshaped()).toHaveLength(6)
+
+  const { found, errors } = find(database, teamId, {
+    objective: target,
+    constraints: [],
+  })
+  expect(errors).toEqual([])
+  const list = new TeamUpgradeList(
+    found,
+    (id) => database.arts.get(id)?.slotKey,
+    all
+  )
+  expect(list.total).toBe(1)
+  const infos = list
+    .slice(0, 9)
+    .map(({ member, ix }) => member.calc.candidates[ix].info)
+  expect(infos).toMatchObject([
+    { type: 'reshape', artifactId: id, mintotal: 3 },
+  ])
+  const [info] = infos
+  expect(info.type === 'reshape' && [...info.affixes].sort()).toEqual([
+    'atk_',
+    'critDMG_',
+  ])
+})
+
+it('defines artifacts by the main stats and sets of each member', () => {
+  const { database, teamId, members } = teamFixture()
+  const { optConfigId } = database.teamChars.get(members[0].teamCharId)!
+  database.optConfigs.set(optConfigId, {
+    mainStatKeys: { sands: ['atk_'], goblet: ['atk_'], circlet: ['critRate_'] },
+  })
+  const search = () => {
+    const { found, errors } = find(database, teamId, {
+      objective: target,
+      constraints: [],
+    })
+    expect(errors).toEqual([])
+    return found
+  }
+  const count = (found: MemberUpgrades[]) =>
+    found.reduce((sum, { calc }) => sum + calc.candidates.length, 0)
+  setCraft(database, teamId, {
+    upOptDefine: true,
+    upOptDefineSubstats: ['critDMG_'],
+  })
+  // it takes two
+  expect(count(search())).toBe(0)
+  setCraft(database, teamId, {
+    upOptDefineSubstats: ['critDMG_', 'critRate_', 'atk_'],
+  })
+  const found = search()
+  const list = new TeamUpgradeList(found, () => undefined, all)
+  const shown = list.slice(0, 1e4)
+  expect(shown.length).toBeGreaterThan(0)
+  expect(shown).toHaveLength(list.total)
+  // less than one for each pair of substats and each member
+  expect(list.total).toBeLessThan(count(found))
+  const kinds = shown.map(({ member, ix }) => {
+    const { info } = member.calc.candidates[ix]
+    if (info.type !== 'definition') throw new Error('Not a definition')
+    if (member === found[0] && info.slotKey === 'goblet')
+      expect(info.mainStatKey).toBe('atk_')
+    return [info.setKey, info.slotKey, info.mainStatKey].join()
+  })
+  expect(new Set(kinds).size).toBe(kinds.length)
+
+  const slots = new TeamUpgradeList(found, () => undefined, {
+    teamCharIds: [],
+    slotKeys: ['circlet'],
+  })
+  expect(slots.slice(0, 1e4)).toHaveLength(slots.slotTotals.circlet)
+})
+
 it('goes on without a member that failed', () => {
   const { database, teamId, members } = teamFixture()
   artifact(database, 'circlet', 'critRate_')
@@ -207,4 +319,13 @@ it('notices when a build changes, but not when an artifact is leveled up', () =>
   expect(key()).toBe(before)
   database.arts.set(free, { location: 'Mitya' })
   expect(key()).not.toBe(before)
+  // one substat defines nothing
+  const equipped = key()
+  setCraft(database, teamId, {
+    upOptDefine: true,
+    upOptDefineSubstats: ['atk_'],
+  })
+  expect(key()).toBe(equipped)
+  setCraft(database, teamId, { upOptReshape: true })
+  expect(key()).not.toBe(equipped)
 })

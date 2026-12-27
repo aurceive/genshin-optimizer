@@ -11,6 +11,7 @@ import type {
 import type {
   LoadoutDatum,
   TeamOptimizeSettings,
+  UpOptCraftSettings,
 } from '@genshin-optimizer/gi/db'
 import {
   useDatabase,
@@ -38,6 +39,7 @@ import {
 } from '@mui/material'
 import { Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import CraftSettings from '../CharacterDisplay/Tabs/TabUpgradeOpt/CraftSettings'
 import { EquipArtifactsButton } from '../CharacterDisplay/Tabs/TabUpgradeOpt/EquipArtifactsButton'
 import UpgradeOptChartCard from '../CharacterDisplay/Tabs/TabUpgradeOpt/UpgradeOptChartCard'
 import MemberContexts from './MemberContexts'
@@ -46,6 +48,7 @@ import { searchConfig } from './targets'
 import {
   findTeamUpgrades,
   type MemberUpgrades,
+  reshapeCandidateCount,
   type TeamUpgrade,
   TeamUpgradeList,
   teamUpgradesKey,
@@ -106,7 +109,22 @@ export default function UpgradeSection({
     arts,
     weapons,
   ])
+  const reshapeCandidates = useMemo(
+    () => (hidden ? 0 : reshapeCandidateCount(database, teamId)),
+    [hidden, database, teamId, team, teamChars, optConfigs, builds, arts]
+  )
+  const craft = useMemo(
+    () => database.teams.getUpOptCraft(teamId),
+    [database, teamId, team]
+  )
+  const setCraft = (change: Partial<UpOptCraftSettings>) =>
+    onSettings({ ...settings, upOptCraft: { ...craft, ...change } })
   const running = !!run && !run.members
+  // of the last search, unless the settings are other ones now
+  const calcs = useMemo(
+    () => (run?.key === key ? (run.members ?? []).map(({ calc }) => calc) : []),
+    [run, key]
+  )
 
   function start() {
     if (!config) return
@@ -144,6 +162,22 @@ export default function UpgradeSection({
             : {t('teamOptimizer.upgrades.theoretical')}
           </Alert>
         ))}
+      <Box
+        sx={{
+          display: 'grid',
+          gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' },
+          gap: 1,
+        }}
+      >
+        <CraftSettings
+          settings={craft}
+          onChange={setCraft}
+          reshapeCandidateCount={reshapeCandidates}
+          calcs={calcs}
+          noSets={t('teamOptimizer.upgrades.noSets')}
+          disabled={disabled || running}
+        />
+      </Box>
       <ButtonGroup>
         <TeamTargetSelector
           teamId={teamId}

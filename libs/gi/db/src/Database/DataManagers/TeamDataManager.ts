@@ -25,6 +25,8 @@ import type { ICachedArtifact } from './ArtifactDataManager'
 import {
   type TeamArtifactFilters,
   teamArtifactFiltersSchema,
+  type UpOptCraftSettings,
+  upOptCraftSchema,
 } from './OptConfigDataManager'
 import type { TeamRotation } from './TeamRotation'
 import { validateTeamRotations } from './TeamRotation'
@@ -93,6 +95,8 @@ export type TeamOptimizeSettings = {
   plot?: TeamTargetRef
   /** See `getArtifactFilters` for what counts without them. */
   artifactFilters?: TeamArtifactFilters
+  /** What else than leveling up the team's upgrades look at. */
+  upOptCraft?: UpOptCraftSettings
 }
 
 function validateTargetRef(obj: unknown): TeamTargetRef | undefined {
@@ -133,8 +137,15 @@ function validateTeamOptimize(
   database: ArtCharDatabase
 ): TeamOptimizeSettings | undefined {
   if (!obj || typeof obj !== 'object') return undefined
-  const { objective, constraints, assumedLevel, plot, artifactFilters } =
-    obj as Record<string, unknown>
+  const {
+    objective,
+    constraints,
+    assumedLevel,
+    plot,
+    artifactFilters,
+    upOptCraft,
+  } = obj as Record<string, unknown>
+  const validCraft = upOptCraftSchema.safeParse(upOptCraft)
   const validFilters = validateArtifactFilters(artifactFilters, database)
   const validObjective = validateTargetRef(objective)
   const validPlot = validateTargetRef(plot)
@@ -159,6 +170,7 @@ function validateTeamOptimize(
       assumedLevel <= 20 && { assumedLevel }),
     ...(validPlot && { plot: validPlot }),
     ...(validFilters && { artifactFilters: validFilters }),
+    ...(validCraft.success && { upOptCraft: validCraft.data }),
   }
 }
 export type LoadoutExportSetting = {
@@ -422,6 +434,13 @@ export class TeamDataManager extends DataManager<
     return (
       this.get(teamId)?.teamOptimize?.artifactFilters ??
       teamArtifactFiltersSchema.parse({})
+    )
+  }
+
+  /** What the team's upgrades look at; the members' own settings do not count. */
+  getUpOptCraft(teamId: string): UpOptCraftSettings {
+    return (
+      this.get(teamId)?.teamOptimize?.upOptCraft ?? upOptCraftSchema.parse({})
     )
   }
 
