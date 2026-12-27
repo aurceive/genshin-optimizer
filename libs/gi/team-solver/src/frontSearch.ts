@@ -26,7 +26,7 @@ type FrontTree = {
   hi: Float64Array
   point?: FrontPoint
   parts?: [FrontTree, FrontTree]
-  /** Greatest share of these points in the bound of a `SetState`. */
+  /** Greatest share of these points in the bound of a `SetState`, if it has any. */
   share: number
 }
 /** Partial builds kept when only a good build is needed. */
@@ -37,6 +37,8 @@ const DRAFT_STEPS = 200
 /** The same for the most promising set bonuses, and how many of them. */
 const STATE_DRAFT_STEPS = 50
 const DRAFT_STATES = 4
+/** How long a thread narrows states before others may take some of them. */
+const NARROW_MS = 2000
 /**
  * With this many outputs of all members or more, the search goes by set bonuses,
  * see `createSetStates`. With few outputs that takes longer than it saves.
@@ -114,10 +116,10 @@ type BuildWork = {
   beam?: number
   parts: Plan[]
 }
-/** Builds to start from with certain set bonuses, or the bounds near those. */
+/** Builds to start from with certain set bonuses, or what is left of these. */
 type StateWork =
   | { states: 'reference'; parts: SetChoice[] }
-  | { states: 'tops' | 'tightened'; parts: SetState[] }
+  | { states: 'narrow'; parts: SetState[] }
 
 /**
  * Exact search over whole builds instead of single artifacts.
@@ -405,11 +407,9 @@ export function createFrontSearch(
       ...(state && states!.goalOf(state, m)),
       threshold,
       found: (ids, inputs) => {
-        const out = values(inputs, inputs)
-        add({
-          ids,
-          out: Float64Array.from({ length: size }, (_, i) => out[2 * i]),
-        })
+        const ends = values(inputs, inputs)
+        const out = Float64Array.from({ length: size }, (_, i) => ends[2 * i])
+        if (!state || states!.has(state, m, out)) add({ ids, out })
       },
     })
     return {
@@ -765,43 +765,67 @@ export function createFrontSearch(
           yield undefined
         }
       }
+      let open = drafts
+      let done = choices.length
+      const narrow: SetState[] = []
+      while (open.length) {
+        const parts = yield* workOn(
+          { states: 'narrow', parts: open },
+          done,
+          done + open.length
+        )
+        done += open.length
+        narrow.push(...parts.filter(({ tops }) => tops))
+        open = parts.filter(({ tops }) => !tops)
+        open.sort(order)
+        const bounds = [...open, ...narrow].map(({ bound }) => bound)
+        yield Math.max(threshold(), ...bounds)
+      }
       const { largest } = states
-      const open: { state: SetState; search: Branches; bound: number }[] = []
-      let near = yield* workOn(
-        { states: 'tops', parts: drafts },
-        2 * choices.length - drafts.length,
-        2 * choices.length
-      )
-      // most states are done with these bounds, others are worth better ones
-      const isOpen = (state: SetState) => states.boundOf(state) > threshold()
-      const tighter = yield* workOn(
-        { states: 'tightened', parts: near.filter(isOpen) },
-        2 * choices.length,
-        2 * choices.length
-      )
-      near = [...near.filter((state) => !isOpen(state)), ...tighter]
-      near.sort((a, b) => states.boundOf(b) - states.boundOf(a))
-      for (const state of near) {
-        // now it is known what this member needs for a team above the record
+      const last: { state: SetState; search: Branches; bound: number }[] = []
+      for (const state of narrow) {
         const search = createBranches(box, { state })
+        // now it is known what the largest member needs, and then the others
         const tree = yield* search.front(largest, none[largest])
         yield undefined
         if (!tree) continue
-        state.tops[largest] = Math.max(1, tree.share)
-        open.push({ state, search, bound: states.boundOf(state) })
+        state.tops![largest] = tree.share
+        const bound = state.tops!.reduce((x, top) => x * top, state.value)
+        last.push({ state, search, bound: Math.min(state.bound, bound) })
       }
-      open.sort((a, b) => b.bound - a.bound)
-      for (const [i, { search, bound }] of open.entries()) {
-        const later = open[i + 1]?.bound ?? Number.NEGATIVE_INFINITY
+      last.sort((a, b) => b.bound - a.bound)
+      for (const [i, { state, search, bound }] of last.entries()) {
+        const later = last[i + 1]?.bound ?? Number.NEGATIVE_INFINITY
         yield bound
         if (bound <= threshold()) return true
+        if (!(yield* enclose(state, search))) continue
         yield* search.add(none)
         for (;;) {
           const limit = yield* search.step()
           if (limit === undefined) break
-          yield Math.max(limit, later)
+          yield Math.max(Math.min(limit, bound), later)
         }
       }
+      return true
+    }
+    /** Finds the hull of a state with boxed members; false if it is empty. */
+    function* enclose(state: SetState, search: Branches): SearchSteps<boolean> {
+      const isBoxed = (m: number) => states!.isBoxed(state, m)
+      if (!none.some((_, m) => isBoxed(m))) return true
+      const hull: ArrayLike<number>[] = []
+      for (const m of outputs.keys()) {
+        if (isBoxed(m)) hull[m] = state.reference[m]
+        else {
+          const tree = yield* search.front(m, none[m])
+          if (!tree) return false
+          // those left out of the front may be above it where less is better
+          hull[m] = tree.hi.map((x, i) => {
+            const k = offsets[m] + i
+            return jointDirections[k] === 1 ? x : outHi[k]
+          })
+        }
+      }
+      state.hull = hull
       return true
     }
     function* workOn(
@@ -816,27 +840,25 @@ export function createFrontSearch(
       for (const part of work.parts) {
         onStage?.({ stage: 'states', done: done++, total })
         yield undefined
-        results.push(...workOnStates({ ...work, parts: [part] } as StateWork))
+        results.push(
+          ...workOnStates({ ...work, parts: [part] } as StateWork, threshold)
+        )
       }
       return results
     }
   }
 
-  function workOnStates(work: StateWork): SetState[] {
+  function workOnStates(work: StateWork, threshold: () => number): SetState[] {
     return work.states === 'reference'
       ? work.parts.flatMap((choice) => states!.reference(choice) ?? [])
-      : work.parts.map((state) =>
-          work.states === 'tops'
-            ? states!.withTops(state)
-            : states!.tightened(state)
-        )
+      : states!.narrow(work.parts, threshold, NARROW_MS)
   }
 
   return {
     search,
     /** Does work that `search` gave away; `record` as in its options. */
     work(work: FrontWork, record: () => number | undefined): FrontResult[] {
-      if ('states' in work) return workOnStates(work)
+      if ('states' in work) return workOnStates(work, thresholdOf(record))
       const front = frontOf(work, thresholdOf(record))
       for (const plan of work.parts) front.run(plan)
       return front.result()

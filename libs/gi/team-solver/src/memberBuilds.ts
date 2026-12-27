@@ -35,6 +35,11 @@ export type BuildGoal = {
   /** Called with each build and its inputs, which the next call overwrites. */
   found: (ids: string[], inputs: Float64Array) => void
   /**
+   * Called with many builds at once, by the least and the most that each input
+   * is in any of them. True if they need no closer look.
+   */
+  cover?: (least: Float64Array, most: Float64Array) => boolean
+  /**
    * Go on with only this many partial builds, those with the highest bounds.
    * Finds good builds quickly, but may miss the best ones.
    */
@@ -57,6 +62,8 @@ const WIDE = 2000
 const WIDE_SHARE = 0.7
 /** Builds left from which on it pays to compute linear bounds again. */
 const RENEW = 30
+/** Plans with this many builds are not divided any more. */
+const FEW = 300
 /** How often the bound of a plan is tightened. */
 const ROOT_STEPS = 4
 /** Plans tried when only a good build is needed. */
@@ -300,8 +307,9 @@ export function createBuildSearch(
      * ... add up to in the builds that the bound is about.
      */
     function rootBound(
-      parts: readonly Part[]
-    ): Pick<Plan, 'bound' | 'typical'> {
+      parts: readonly Part[],
+      steps = ROOT_STEPS
+    ): Pick<Plan, 'bound' | 'typical'> & { slopes?: Float64Array } {
       const { restLo, restHi } = suffixes(parts, d)
       const none = new Float64Array(d)
       let bound = boundOf(none, restLo[0], restHi[0])
@@ -318,8 +326,13 @@ export function createBuildSearch(
       const best = new Float64Array(targets).fill(Number.POSITIVE_INFINITY)
       const most = parts.map(() => 0)
       // without anything to beat the bounds only have to put plans in order
-      const steps =
-        goal.threshold() === Number.NEGATIVE_INFINITY ? 1 : ROOT_STEPS
+      // and those that are divided later get better ones then
+      if (
+        goal.threshold() === Number.NEGATIVE_INFINITY ||
+        goal.beam === undefined
+      )
+        steps = 1
+      const slopes = new Float64Array(d)
       for (let step = 0; step < steps && hopeful(bound); step++) {
         for (let k = 0; k < d; k++) point[inputs[k]] = typical[0][k]
         const forms = linear.forms(boxLo, boxHi, point)
@@ -342,6 +355,8 @@ export function createBuildSearch(
           const value = f < targets ? total : Math.exp(total)
           if (value < best[t]) best[t] = value
         }
+        for (let k = 0; k < d; k++)
+          slopes[k] = Math.abs(forms[targets * stride + 1 + inputs[k]])
         const value = linear.limit(best)
         if (value < bound) bound = value
         // go towards the build that the bound allows (Frank-Wolfe)
@@ -354,7 +369,7 @@ export function createBuildSearch(
           }
         }
       }
-      return { bound, typical }
+      return { bound, typical, slopes }
     }
     /** May a build with this bound be wanted? NaN is unknown: it may. */
     const hopeful = (bound: number) => !(bound <= goal.threshold())
@@ -568,6 +583,90 @@ export function createBuildSearch(
         report(list, layer.data.subarray(i * d, (i + 1) * d))
       })
     }
+    /** Some of the alternatives of a part. */
+    function some(part: Part, kept: number[], words: number): Part {
+      const data = takeRows(part.data, kept, d)
+      return {
+        slots: part.slots,
+        ids: kept.map((i) => part.ids[i]),
+        data,
+        ...(part.masks && { masks: takeRows(part.masks, kept, words) }),
+        ...(part.counted && { counted: kept.map((i) => part.counted![i]) }),
+        ...rangeOf(data, d),
+      }
+    }
+    /**
+     * Divides a plan until its stats have ranges narrow enough for good bounds.
+     */
+    function divide(
+      plan: Plan,
+      parts: readonly Part[],
+      words: number,
+      mask: Int32Array | undefined,
+      limits: ReadonlyMap<string, number>
+    ) {
+      if (goal.beam !== undefined || !goal.linear || !d) {
+        run(plan, parts, words, mask, limits)
+        return
+      }
+      if (!hopeful(plan.bound)) return
+      const { slice } = plan
+      claim(plan.claims)
+      if (slice) {
+        const [first, ...rest] = parts
+        const kept = first.ids.flatMap((_, i) =>
+          i % slice.of === slice.from ? i : []
+        )
+        parts = [some(first, kept, words), ...rest]
+      }
+      const scales = Float64Array.from({ length: d }, (_, k) => {
+        const width = Math.max(...parts.map(({ lo, hi }) => hi[k] - lo[k]))
+        return width ? 1 / width : 0
+      })
+      const go = (parts: readonly Part[]) => {
+        const builds = parts.reduce((x, { ids }) => x * ids.length, 1)
+        const root = rootBound(parts, 1)
+        if (!hopeful(root.bound)) return
+        // the box is still that of these parts
+        if (goal.cover?.(boxLo, boxHi)) return
+        // a bound of a wide box may be a number only
+        const { slopes } = root
+        const weights = slopes?.some((x) => x > 0) ? slopes : scales
+        let widest = 0
+        let at = { s: 0, k: -1 }
+        if (builds > (goal.cover ? 1 : FEW))
+          parts.forEach(({ lo, hi }, s) => {
+            for (let k = 0; k < d; k++) {
+              const width = (hi[k] - lo[k]) * weights[k]
+              if (width > widest) {
+                widest = width
+                at = { s, k }
+              }
+            }
+          })
+        if (at.k < 0) {
+          run(
+            { claims: plan.claims, sets: plan.sets, ...root },
+            parts,
+            words,
+            mask,
+            limits
+          )
+          claim(plan.claims)
+          return
+        }
+        const { s, k } = at
+        const { lo, hi, data, ids } = parts[s]
+        const middle = (lo[k] + hi[k]) / 2
+        const halves: number[][] = [[], []]
+        for (let i = 0; i < ids.length; i++)
+          halves[data[i * d + k] > middle ? 0 : 1].push(i)
+        if (dirs[k] === -1) halves.reverse()
+        for (const half of halves)
+          go(parts.map((part, i) => (i === s ? some(part, half, words) : part)))
+      }
+      go(parts)
+    }
     /** The plan, in several pieces if it has very many builds. */
     function pieces(plan: Plan, parts: readonly Part[]): Plan[] {
       const builds = parts.reduce((x, { ids }) => x * ids.length, 1)
@@ -592,7 +691,7 @@ export function createBuildSearch(
       claim,
       rootBound,
       hopeful,
-      run,
+      run: divide,
       pieces,
       best,
     }

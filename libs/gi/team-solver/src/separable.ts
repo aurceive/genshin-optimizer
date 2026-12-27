@@ -32,7 +32,7 @@ export type Separable = {
   members: MemberScore[]
 }
 export type MemberScore = {
-  /** The reciprocal of the member's exponent. */
+  /** The reciprocal of the member's exponent, 0 if that is infinite. */
   power: number
   /** The score, or a bound of it if given the upper ends of the outputs. */
   score: (
@@ -316,7 +316,7 @@ return t}`)()
     return {
       power: 1 / exponent,
       features,
-      score: compile(exponent),
+      score: compile(Number.isFinite(exponent) ? exponent : 1),
       gain: compile(1),
     }
   }
@@ -351,9 +351,9 @@ const LACKING = 0.1
  * `compileAffineTargets` for one target, the plain linear bound being unknown.
  *
  * The logarithms of the outputs have such bounds, those of products add up, and
- * `log(exp(a) + exp(b)) = b + log(1 + exp(a - b))` lies below its chord over the
- * range of `a - b`. That is what `compileAffineTargets` would do with the whole
- * score, with far less work, as the outputs are few and shared by most terms.
+ * those of sums follow from chords of the exponentials. That is what
+ * `compileAffineTargets` would do with the whole score, with far less work, as
+ * the outputs are few and shared by most terms.
  */
 export function createScoreForms(
   outputs: readonly OptNode[],
@@ -381,38 +381,83 @@ export function createScoreForms(
     const logs = new Float64Array(count * size)
     const mid = new Float64Array(d)
     const radius = new Float64Array(d)
-    const term = new Float64Array(size)
-    const sum = new Float64Array(size)
+    /** The point, relative to the centre. */
+    const at = new Float64Array(d)
     const total = new Float64Array(size)
     const most = new Float64Array(count)
-    /** `to` becomes a bound of `log(exp(to) + exp(add))`. */
-    function join(to: Float64Array, add: Float64Array) {
-      if (add[0] === Number.NEGATIVE_INFINITY) return
-      if (to[0] === Number.NEGATIVE_INFINITY) {
-        to.set(add)
+    const sums = features.map(({ weight, terms }) => ({
+      constant: Math.log(weight),
+      terms: terms.map(({ factor, outputs }) => ({
+        constant: Math.log(factor),
+        outputs,
+      })),
+      parts: new Float64Array(terms.length * size),
+    }))
+    const powers = new Float64Array(features.length * size)
+    const shares = new Float64Array(
+      Math.max(features.length, ...features.map(({ terms }) => terms.length))
+    )
+    const mean = new Float64Array(size)
+    const slopes = new Float64Array(size)
+    /**
+     * Writes a bound of `log(sum(exp(form)))` of these `n` forms to `to`.
+     *
+     * With the mean of the forms taken out, every `exp(form - mean)` lies below
+     * its chord over the box, and the logarithm of the sum of the chords lies
+     * below its tangent at the point.
+     */
+    function addUp(
+      forms: Float64Array,
+      n: number,
+      to: Float64Array,
+      start: number
+    ) {
+      let top = Number.NEGATIVE_INFINITY
+      for (let j = 0; j < n; j++)
+        if (forms[j * size] > top) top = forms[j * size]
+      if (n === 1 || !Number.isFinite(top)) {
+        for (let k = 0; k < size; k++) to[start + k] = forms[k]
         return
       }
-      const difference = add[0] - to[0]
-      let spread = 0
-      for (let k = 0; k < d; k++)
-        spread += Math.abs(add[k + 1] - to[k + 1]) * radius[k]
-      const lo = difference - spread
-      const hi = difference + spread
-      const atLo = softplus(lo)
-      const atHi = softplus(hi)
-      const slope =
-        spread > 1e-9
-          ? Math.min(1, Math.max(0, (atHi - atLo) / (hi - lo)))
-          : 0.5
-      const offset = Math.max(atLo - slope * lo, atHi - slope * hi)
-      for (let k = 0; k < size; k++) to[k] += slope * (add[k] - to[k])
-      to[0] += offset
+      let sum = 0
+      for (let j = 0; j < n; j++) {
+        shares[j] = Math.exp(forms[j * size] - top)
+        sum += shares[j]
+      }
+      mean.fill(0)
+      slopes.fill(0)
+      for (let j = 0; j < n; j++) {
+        shares[j] /= sum
+        for (let k = 1; k < size; k++)
+          mean[k] += shares[j] * forms[j * size + k]
+      }
+      // the sum of the chords, at the centre 1 or a little more
+      let constant = 0
+      for (let j = 0; j < n; j++) {
+        let spread = 0
+        for (let k = 1; k < size; k++)
+          spread += Math.abs(forms[j * size + k] - mean[k]) * radius[k - 1]
+        const up = Math.exp(spread)
+        constant += (shares[j] * (up + 1 / up)) / 2
+        const slope =
+          shares[j] * (spread > 1e-4 ? (up - 1 / up) / (2 * spread) : 1)
+        for (let k = 1; k < size; k++)
+          slopes[k] += slope * (forms[j * size + k] - mean[k])
+      }
+      let there = 0
+      for (let k = 1; k < size; k++) there += slopes[k] * at[k - 1]
+      const value = constant + there
+      to[start] = top + Math.log(sum * value) - there / value
+      for (let k = 1; k < size; k++) to[start + k] = mean[k] + slopes[k] / value
     }
     return (lo: Float64Array, hi: Float64Array, point?: Float64Array) => {
       const forms = affine(lo, hi, point)
       for (let k = 0; k < d; k++) {
-        mid[k] = (lo[inputs[k]] + hi[inputs[k]]) / 2
-        radius[k] = (hi[inputs[k]] - lo[inputs[k]]) / 2
+        const a = lo[inputs[k]]
+        const b = hi[inputs[k]]
+        mid[k] = (a + b) / 2
+        radius[k] = (b - a) / 2
+        at[k] = point ? Math.min(b, Math.max(a, point[inputs[k]])) - mid[k] : 0
       }
       for (const i of used) {
         const from = (count + i) * stride
@@ -424,22 +469,21 @@ export function createScoreForms(
         }
         logs[i * size] = constant
       }
-      total.fill(0)
-      total[0] = Number.NEGATIVE_INFINITY
-      for (const { weight, terms } of features) {
-        sum.fill(0)
-        sum[0] = Number.NEGATIVE_INFINITY
-        for (const { factor, outputs: list } of terms) {
-          term.fill(0)
-          term[0] = Math.log(factor)
-          for (const i of list)
-            for (let k = 0; k < size; k++) term[k] += logs[i * size + k]
-          join(sum, term)
+      for (let j = 0; j < sums.length; j++) {
+        const { constant, terms, parts } = sums[j]
+        parts.fill(0)
+        for (let t = 0; t < terms.length; t++) {
+          const { constant, outputs } = terms[t]
+          for (const i of outputs)
+            for (let k = 0; k < size; k++)
+              parts[t * size + k] += logs[i * size + k]
+          parts[t * size] += constant
         }
-        for (let k = 0; k < size; k++) sum[k] *= exponent
-        sum[0] += Math.log(weight)
-        join(total, sum)
+        addUp(parts, terms.length, powers, j * size)
+        for (let k = 0; k < size; k++) powers[j * size + k] *= exponent
+        powers[j * size] += constant
       }
+      addUp(powers, sums.length, total, 0)
       // on a wide box the greatest value may be the better bound
       for (let i = 0; i < count; i++) {
         most[i] = forms[i * stride]
@@ -450,9 +494,9 @@ export function createScoreForms(
       }
       const flat = Math.log(worth(most))
       let there = total[0]
-      for (let k = 0; k < d; k++)
-        if (point) there += total[k + 1] * (point[inputs[k]] - mid[k])
-      if (flat < there) {
+      for (let k = 0; k < d; k++) there += total[k + 1] * at[k]
+      // so it is where the exponentials overflow
+      if (!(there <= flat)) {
         total.fill(0)
         total[0] = flat
       }
@@ -468,6 +512,3 @@ export function createScoreForms(
     }
   }
 }
-
-const softplus = (x: number) =>
-  x > 0 ? x + Math.log1p(Math.exp(-x)) : Math.log1p(Math.exp(x))
