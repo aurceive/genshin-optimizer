@@ -2,11 +2,13 @@ import type { CharacterKey } from '@genshin-optimizer/gi/consts'
 import type {
   ArtCharDatabase,
   CustomTarget,
+  RotationBuffState,
   RotationMoment,
   TeamRotation,
 } from '@genshin-optimizer/gi/db'
-import type { UIData } from '@genshin-optimizer/gi/uidata'
-import type { Data, NumNode } from '@genshin-optimizer/gi/wr'
+import { UIData } from '@genshin-optimizer/gi/uidata'
+import type { Data, NumNode, StrNode } from '@genshin-optimizer/gi/wr'
+import { constant } from '@genshin-optimizer/gi/wr'
 import { getTeamDataCalc, type TeamSituation } from '../hooks/useTeamData'
 import { artifactOverride } from './assumedLevel'
 import { customTargetNode } from './targetNode'
@@ -25,41 +27,65 @@ export function findRotation(
   return rotation
 }
 
-function situationOf(
-  { buffs }: TeamRotation,
-  moment: RotationMoment
-): TeamSituation {
-  const targets: Partial<Record<CharacterKey, CustomTarget[]>> = {}
-  for (const { character, target } of moment.hits)
-    (targets[character] ??= []).push(target)
-  return {
-    onField: moment.onField,
-    conditionals: moment.buffs.map((i) => buffs[i]),
-    targets: Object.fromEntries(
-      Object.entries(targets).map(([character, targets]) => [
-        character,
-        [{ name: 'rotation', description: undefined, targets }],
-      ])
-    ),
+/** The conditionals that a member reads, by sheet and name. */
+type Conditionals = Record<string, Record<string, StrNode>>
+
+/** Those of a member with the buffs of a moment; an empty state is off. */
+function conditionalsAt(
+  own: Conditionals,
+  member: string,
+  states: readonly RotationBuffState[]
+): Conditionals {
+  const result = { ...own }
+  for (const {
+    owner,
+    path: [sheet, name],
+    value,
+  } of states) {
+    if (owner !== member && owner !== 'team') continue
+    const { [name]: _, ...others } = result[sheet] ?? {}
+    result[sheet] = value ? { ...others, [name]: constant(value) } : others
   }
+  return result
 }
 
 /**
- * The damage of a rotation in parts that add up to it: what one member deals
- * at one moment, with the data the formula is to be calculated in.
+ * Goes through the damage of a rotation in parts that add up to it: what one
+ * member deals at one moment. `visit` gets the formula and the data to calculate
+ * it in, which are only valid during the call: a rotation can have hundreds of
+ * moments, so the formulas of the team are put together once for each character
+ * on the field, and only the conditionals in them change from moment to moment.
  */
-export function rotationParts(
+export function visitRotation(
   database: ArtCharDatabase,
   teamId: string,
   rotation: TeamRotation,
-  override?: Override
-): { node: NumNode; calc: UIData }[] {
+  override: Override,
+  visit: (node: NumNode, data: Data, calc: UIData) => void
+) {
   const members = (database.teams.get(teamId)?.loadoutData ?? []).flatMap(
     (loadout) => database.teamChars.get(loadout?.teamCharId)?.key ?? []
   )
-  return rotation.moments.flatMap((moment) => {
-    const situation = situationOf(rotation, moment)
-    if (!members.includes(situation.onField!)) delete situation.onField
+  const byOnField = new Map<CharacterKey | undefined, RotationMoment[]>()
+  for (const moment of rotation.moments) {
+    const onField = members.find((key) => key === moment.onField)
+    const same = byOnField.get(onField)
+    if (same) same.push(moment)
+    else byOnField.set(onField, [moment])
+  }
+  for (const [onField, moments] of byOnField) {
+    // one custom target for each moment that a member has hits in
+    const targets: TeamSituation['targets'] = {}
+    const hitters = moments.map(({ hits }) => {
+      const own = new Map<CharacterKey, CustomTarget[]>()
+      for (const { character, target } of hits)
+        own.set(character, [...(own.get(character) ?? []), target])
+      return [...own].map(([character, hits]) => {
+        const all = (targets[character] ??= [])
+        all.push({ name: 'rotation', description: undefined, targets: hits })
+        return { character, index: all.length - 1 }
+      })
+    })
     const teamData = getTeamDataCalc(
       database,
       teamId,
@@ -67,17 +93,35 @@ export function rotationParts(
       '',
       0,
       override,
-      situation
+      { onField, targets }
     )
-    return Object.keys(situation.targets).map((character) => {
-      const calc = teamData?.[character as CharacterKey]?.target
-      if (!calc) throw new Error(`Unknown team member ${character}`)
-      return {
-        node: calc.data[0].display!['custom']![0] as NumNode,
-        calc,
+    const dataOf = Object.entries(teamData ?? {}).map(
+      ([character, { target }]) => {
+        const [data, common] = target.data
+        const own = (data as { conditional?: Conditionals }).conditional ?? {}
+        return { character, data, common, own }
+      }
+    )
+    moments.forEach(({ buffs }, i) => {
+      const states = buffs.map((index) => rotation.buffs[index])
+      // the formulas of each member read those of the others, by these objects
+      for (const { character, data, own } of dataOf)
+        Object.assign(data, {
+          conditional: conditionalsAt(own, character, states),
+        })
+      for (const { character, index } of hitters[i]) {
+        const found = dataOf.find((member) => member.character === character)
+        if (!found) throw new Error(`Unknown team member ${character}`)
+        const { data, common } = found
+        visit(
+          data.display!['custom']![index] as NumNode,
+          data,
+          // remembers what it calculates, so there is one for every moment
+          new UIData(common, undefined).child(data)
+        )
       }
     })
-  })
+  }
 }
 
 /** Reads the data of the members, each with everything a target can name. */
@@ -165,11 +209,13 @@ export function evaluateRotation(
     }),
   ])
   let value = known.get(key)
-  if (value === undefined)
-    value = rotationParts(database, teamId, rotation, override).reduce(
-      (total, { node, calc }) => total + calc.get(node).value,
-      0
-    )
+  if (value === undefined) {
+    let total = 0
+    visitRotation(database, teamId, rotation, override, (node, _, calc) => {
+      total += calc.get(node).value
+    })
+    value = total
+  }
   // the latest ones stay
   known.delete(key)
   known.set(key, value)

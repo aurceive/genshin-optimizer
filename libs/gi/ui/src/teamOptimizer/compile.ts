@@ -20,7 +20,7 @@ import {
 } from '@genshin-optimizer/gi/wr'
 import { getTeamDataCalc } from '../hooks/useTeamData'
 import { teamExpressionNode } from './expression'
-import { findRotation, rotationParts } from './rotation'
+import { findRotation, visitRotation } from './rotation'
 import { hasStatMinimums, memberStatMinimums } from './statMinimums'
 import {
   resolveTeamRef,
@@ -181,8 +181,11 @@ export function compileTeamTargets(
   }
   function compileRotation(name: string): OptNode {
     const rotation = findRotation(database, teamId, name)
-    const parts = rotationParts(database, teamId, rotation, override)
-    return sum(...parts.map(({ node, calc }) => fold(node, calc.data[0])))
+    const parts: OptNode[] = []
+    visitRotation(database, teamId, rotation, override, (node, data) =>
+      parts.push(fold(node, data))
+    )
+    return sum(...parts)
   }
   function compileMemberTarget(teamCharId: string, customTarget: string) {
     const member = database.teamChars.get(teamCharId)!

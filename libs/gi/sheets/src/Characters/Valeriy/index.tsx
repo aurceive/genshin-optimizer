@@ -14,6 +14,7 @@ import {
   prod,
   subscript,
   target,
+  threshold,
   unequal,
 } from '@genshin-optimizer/gi/wr'
 import { Typography } from '@mui/material'
@@ -167,12 +168,17 @@ const a4MomentumBigArr = range(
   5
 )
 const [condA4MomentumPath, condA4Momentum] = cond(key, 'a4Momentum')
+// Every half point, since a rotation can have amounts that are not in the menu
 const a4Momentum = lookup(
   condA4Momentum,
-  objKeyMap(a4MomentumBigArr, (momentum) =>
-    momentum > dm.passive2.maxMomentum
-      ? greaterEq(input.constellation, 4, momentum)
-      : constant(momentum)
+  objKeyMap(
+    range(0, 2 * a4MomentumBigArr[a4MomentumBigArr.length - 1]).map(
+      (n) => n / 2
+    ),
+    (momentum) =>
+      momentum > dm.passive2.maxMomentum
+        ? threshold(input.constellation, 4, momentum, dm.passive2.maxMomentum)
+        : constant(momentum)
   ),
   naught
 )
