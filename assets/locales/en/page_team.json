@@ -241,6 +241,24 @@
       "unproven": "Some points are not proven: a better team may exist there.",
       "maximumUnproven": "It is not proven that the chart ends here: some team may reach more.",
       "single": "The best team also has the most of the chosen target, so there is nothing to trade."
+    },
+    "tasks": {
+      "builds": "Find builds",
+      "upgrades": "Artifact upgrades"
+    },
+    "upgrades": {
+      "info": "Shows which artifacts are most worth leveling up, reshaping or defining for the team’s target, who should get them, and what else to change. Each artifact is shown once: for the member it helps most, and with the best substats to guarantee.",
+      "limits": "Filters, main stats, sets and minimums come from the settings above, except for the level filter. Each upgrade changes the build of one member only; the others keep their current builds, so find the team’s builds first. An artifact to define goes into the member’s best build of finished artifacts, without changing the other slots.",
+      "start": "Find upgrades",
+      "stop": "Stop",
+      "progress": "Finding the best builds for each upgrade: {{percent}}%",
+      "changed": "The team's builds or settings have changed. Find the upgrades again to update the list.",
+      "failed": "could not calculate the upgrades: {{message}}",
+      "better": "the finished artifacts make a build {{percent}}% better than the current one. The gains of this member are compared with it.",
+      "none": "No upgrade raises the target with these settings.",
+      "showing": "Showing {{from}}–{{to}} of {{total}}",
+      "theoretical": "a theoretical build, its artifacts do not change.",
+      "noSets": "The sets are shown after a search for upgrades with Define enabled and at least 2 substats."
     }
   },
   "loadout": {
