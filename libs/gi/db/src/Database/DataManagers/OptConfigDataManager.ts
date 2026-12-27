@@ -144,6 +144,15 @@ export const teamArtifactFiltersSchema = optConfigSchema.pick({
 })
 export type TeamArtifactFilters = z.infer<typeof teamArtifactFiltersSchema>
 
+/** Which artifacts to reshape or define the upgrades look at. */
+export const upOptCraftSchema = optConfigSchema.pick({
+  upOptReshape: true,
+  upOptReshapeRolls: true,
+  upOptDefine: true,
+  upOptDefineSubstats: true,
+})
+export type UpOptCraftSettings = z.infer<typeof upOptCraftSchema>
+
 export class OptConfigDataManager extends DataManager<
   string,
   'optConfigs',

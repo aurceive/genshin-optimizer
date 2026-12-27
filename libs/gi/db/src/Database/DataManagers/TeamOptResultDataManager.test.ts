@@ -158,6 +158,37 @@ describe('team optimizer results', () => {
     })
   })
 
+  test('what the upgrades of a team look at is stored and valid', () => {
+    const defaults = {
+      upOptReshape: false,
+      upOptReshapeRolls: 2,
+      upOptDefine: false,
+      upOptDefineSubstats: [],
+    }
+    expect(database.teams.getUpOptCraft(teamId)).toEqual(defaults)
+    database.teams.set(teamId, {
+      teamOptimize: {
+        constraints: [],
+        upOptCraft: {
+          upOptReshape: true,
+          upOptReshapeRolls: 9,
+          upOptDefine: true,
+          upOptDefineSubstats: ['critRate_', 'cryo_dmg_', 'critDMG_'],
+        },
+      },
+    } as never)
+    database = new ArtCharDatabase(1, storage)
+    const craft = {
+      upOptReshape: true,
+      upOptReshapeRolls: 4,
+      upOptDefine: true,
+      upOptDefineSubstats: ['critRate_', 'critDMG_'],
+    }
+    expect(database.teams.getUpOptCraft(teamId)).toEqual(craft)
+    const imported = database.teams.import(database.teams.export(teamId, []))
+    expect(database.teams.getUpOptCraft(imported)).toEqual(craft)
+  })
+
   test('rotations are stored with the team', () => {
     const buff = {
       owner: 'Mitya' as const,

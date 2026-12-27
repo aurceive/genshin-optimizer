@@ -51,7 +51,7 @@ type ReshapeConfig = {
   enabled: boolean
   minTotal: 2 | 3 | 4
 }
-type DefineConfig = {
+export type DefineConfig = {
   enabled: boolean
   setSlotMainStatKeys: Record<
     ArtifactSlotKey,

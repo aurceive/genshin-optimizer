@@ -264,7 +264,14 @@ export default function SearchSection({
                   teamSearchStore.dismiss()
                   // the form shows what the chosen search looked for
                   const form = settingsFromConfig(database, teamId, config)
-                  if (form) onSettings(form)
+                  // which has no filters and nothing of the upgrades
+                  const { artifactFilters, upOptCraft } = settings
+                  if (form)
+                    onSettings({
+                      ...form,
+                      ...(artifactFilters && { artifactFilters }),
+                      ...(upOptCraft && { upOptCraft }),
+                    })
                 }}
               >
                 {saved.map(([id, { timestamp, config }]) => (
