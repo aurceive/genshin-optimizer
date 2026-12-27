@@ -1,38 +1,21 @@
-import {
-  useBoolState,
-  useForceUpdate,
-} from '@genshin-optimizer/common/react-util'
+import { useForceUpdate } from '@genshin-optimizer/common/react-util'
 import { CardThemed, SqBadge } from '@genshin-optimizer/common/ui'
 import { objMap, range } from '@genshin-optimizer/common/util'
 import {
   type ArtifactSlotKey,
-  charKeyToLocCharKey,
+  allArtifactSlotKeys,
 } from '@genshin-optimizer/gi/consts'
 import { cachedArtifact } from '@genshin-optimizer/gi/db'
-import {
-  TeamCharacterContext,
-  useArtifact,
-  useDatabase,
-} from '@genshin-optimizer/gi/db-ui'
+import { useArtifact, useDatabase } from '@genshin-optimizer/gi/db-ui'
 import {
   ArtifactCard,
   ArtifactCardObj,
   ArtifactCardPico,
   DataContext,
-  EquipBuildModal,
 } from '@genshin-optimizer/gi/ui'
 import { getSubstatValue } from '@genshin-optimizer/gi/util'
 import { uiInput as input } from '@genshin-optimizer/gi/wr'
-import CheckroomIcon from '@mui/icons-material/Checkroom'
-import {
-  Box,
-  Button,
-  CircularProgress,
-  Divider,
-  Grid,
-  Tooltip,
-  Typography,
-} from '@mui/material'
+import { Box, CircularProgress, Divider, Grid, Typography } from '@mui/material'
 import { useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
@@ -46,7 +29,8 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
-import type { UpOptCalculatorV2, UpOptInfo } from './upOpt'
+import { EquipArtifactsButton } from './EquipArtifactsButton'
+import type { Build, UpOptCalculatorV2, UpOptInfo } from './upOpt'
 
 type DefineInfo = Extract<UpOptInfo, { type: 'definition' }>
 
@@ -87,6 +71,7 @@ type Props = {
   thresholds: number[]
   ix: number
   upOptCalc: UpOptCalculatorV2
+  equippedArts: Build
 }
 
 const nbins = 50
@@ -94,15 +79,11 @@ const nbins = 50
 export default function UpgradeOptChartCard(props: Props) {
   const { t } = useTranslation('page_character_optimize')
   const database = useDatabase()
-  const { data } = useContext(DataContext)
   const upOptArt = props.upOptCalc.candidates[props.ix]
   if (!upOptArt) return null
   const info = upOptArt.info
   const artifactId = info.type === 'definition' ? undefined : info.artifactId
   const upArt = artifactId ? database.arts.get(artifactId) : undefined
-  const currentlyEquippedArtId =
-    upArt?.slotKey && data.get(input.art[upArt.slotKey].id).value
-  const isEquipped = !!artifactId && artifactId === currentlyEquippedArtId
   return (
     <Box>
       <Grid container spacing={1}>
@@ -127,7 +108,15 @@ export default function UpgradeOptChartCard(props: Props) {
               artifactId={artifactId!}
               onEdit={() => props.setArtifactIdToEdit(artifactId)}
               extraButtons={
-                <EquipButton newArtId={artifactId!} disabled={isEquipped} />
+                <EquipArtifactsButton
+                  artifactIds={{
+                    ...objMap(
+                      props.upOptCalc.baseOf(info) ?? props.equippedArts,
+                      (art) => art?.id
+                    ),
+                    ...(upArt && { [upArt.slotKey]: upArt.id }),
+                  }}
+                />
               }
             />
           )}
@@ -147,75 +136,13 @@ export default function UpgradeOptChartCard(props: Props) {
     </Box>
   )
 }
-function EquipButton({
-  newArtId,
-  disabled,
-}: {
-  newArtId: string
-  disabled: boolean
-}) {
-  const database = useDatabase()
-  const {
-    loadoutDatum,
-    loadoutDatum: { buildType, buildId },
-    teamChar: { key: characterKey },
-  } = useContext(TeamCharacterContext)
-  const [show, onShow, onHide] = useBoolState()
-  const weapon = database.teams.getLoadoutWeapon(loadoutDatum)
-  const artifactids = objMap(
-    database.teams.getLoadoutArtifacts(loadoutDatum),
-    (art) => art?.id
-  )
-  const newArt = database.arts.get(newArtId)
-  if (!newArt) return
-
-  return (
-    <>
-      <EquipBuildModal
-        currentName={
-          buildType === 'real' ? database.builds.get(buildId)!.name : 'Equipped'
-        }
-        currentWeaponId={weapon?.id}
-        currentArtifactIds={artifactids}
-        newWeaponId={weapon?.id}
-        newArtifactIds={objMap(artifactids, (art, slotKey) =>
-          slotKey === newArt.slotKey ? newArtId : art
-        )}
-        show={show}
-        onEquip={() => {
-          if (buildType === 'equipped')
-            database.arts.set(newArtId, {
-              location: charKeyToLocCharKey(characterKey),
-            })
-          else if (buildType === 'real')
-            database.builds.set(buildId, (build) => {
-              build.artifactIds[newArt.slotKey] = newArtId
-            })
-        }}
-        onHide={onHide}
-      />
-      <Tooltip title={<Typography>Equip</Typography>} placement="top" arrow>
-        <Box>
-          <Button
-            color="info"
-            size="small"
-            onClick={onShow}
-            disabled={disabled}
-          >
-            <CheckroomIcon />
-          </Button>
-        </Box>
-      </Tooltip>
-    </>
-  )
-}
-
 function UpgradeOptChartCardGraph({
   thresholds,
   objMin,
   objMax,
   upOptCalc,
   ix,
+  equippedArts,
 }: Props) {
   const { t } = useTranslation('page_character_optimize')
   const { t: tk } = useTranslation('statKey_gen')
@@ -300,6 +227,15 @@ function UpgradeOptChartCardGraph({
   // currently equipped in the candidate's target slot.
   const comparisonSlotKey: ArtifactSlotKey | undefined =
     upArt.info.type === 'definition' ? upArt.info.slotKey : equippedArt?.slotKey
+  const base = upOptCalc.baseOf(upArt.info)
+  const otherChanges = allArtifactSlotKeys.flatMap((slotKey) => {
+    const art = base?.[slotKey]
+    return art &&
+      slotKey !== comparisonSlotKey &&
+      art.id !== equippedArts[slotKey]?.id
+      ? [{ slotKey, art }]
+      : []
+  })
   const currentlyEquippedArtId =
     comparisonSlotKey && data.get(input.art[comparisonSlotKey].id).value
   const isCurrentlyEquipped =
@@ -377,6 +313,16 @@ function UpgradeOptChartCardGraph({
           <Typography>{avgIncText}</Typography>
         </Box>
       </Box>
+      {!!otherChanges.length && (
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, p: 1 }}>
+          <Typography>{t('upOptChart.alsoChange')}</Typography>
+          {otherChanges.map(({ slotKey, art }) => (
+            <Box key={slotKey} sx={{ height: 50, width: 50 }}>
+              <ArtifactCardPico slotKey={slotKey} artifactObj={art} />
+            </Box>
+          ))}
+        </Box>
+      )}
       <Divider />
       <ResponsiveContainer
         width="100%"

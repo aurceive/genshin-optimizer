@@ -89,3 +89,59 @@ it('sees an upgrade that loses recharge if the goal has a price, not a limit', (
   ]
   expect(dear?.p ?? 0).toBeLessThan(0.01)
 })
+
+it('counts an upgrade in the build found for it', () => {
+  const db = new ArtCharDatabase(1, new SandboxStorage({}))
+  const add = (slotKey: 'flower' | 'plume', level: number, critDMG_: number) =>
+    db.arts.get(
+      db.arts.new({
+        setKey: 'NoblesseOblige',
+        slotKey,
+        rarity: 5,
+        level,
+        mainStatKey: slotKey === 'flower' ? 'hp' : 'atk',
+        substats: [
+          { key: 'critDMG_', value: critDMG_ },
+          { key: 'critRate_', value: 3.9 },
+          { key: 'atk_', value: 5.8 },
+          { key: 'def_', value: 7.3 },
+        ],
+        location: '',
+        lock: false,
+      })
+    )!
+  const worn = {
+    ...objKeyMap(allArtifactSlotKeys, () => undefined),
+    flower: add('flower', 20, 7.8),
+    plume: add('plume', 20, 7.8),
+  }
+  const best = { ...worn, plume: add('plume', 20, 28) }
+  const art = add('flower', 0, 7.8)
+  const calculator = (base: typeof worn | undefined) =>
+    new UpOptCalculatorV2(
+      optimize([damage], {}),
+      [0],
+      worn,
+      [art],
+      { enabled: false, minTotal: 2 },
+      { enabled: false } as never,
+      { best, get: () => base }
+    )
+  // compared with the best build, not with the worn one
+  const { obj, candidates } = calculator(best)
+  const alone = new UpOptCalculatorV2(
+    optimize([damage], {}),
+    [0],
+    best,
+    [art],
+    { enabled: false, minTotal: 2 },
+    { enabled: false } as never
+  )
+  expect(obj.threshold).toEqual(alone.obj.threshold)
+  expect(candidates[0].result).toEqual(alone.candidates[0].result)
+  // the worn plume is worse, and nothing fits where no build was found
+  expect(calculator(worn).candidates[0]?.result.p ?? 0).toBeLessThan(
+    candidates[0].result.p
+  )
+  expect(calculator(undefined).candidates).toEqual([])
+})

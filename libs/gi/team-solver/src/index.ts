@@ -1,5 +1,7 @@
+export { compileTargets } from './compile.js'
 export type { SearchStage } from './frontSearch.js'
 export { hasValue, openMinima } from './model.js'
+export { inputDirections } from './monotonicity.js'
 export type {
   SetRules,
   Team,
